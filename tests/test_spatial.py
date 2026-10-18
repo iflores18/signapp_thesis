@@ -17,7 +17,7 @@ from models.graph import (
 )
 from models.spatial import GCN
 
-C_IN, C_OUT = 3, 64
+C_IN, C_OUT = 4, 64        # x, y, z, trust
 V = N_NODES
 
 
@@ -245,13 +245,80 @@ def test_num_layers_two():
 
 
 def test_graph_matches_pipeline():
+    """82 bone edges plus 36 semantic shortcuts, all four groups on by default."""
     edges = build_edges()
     A = build_adjacency(edges)
 
     assert N_NODES == 75
-    assert len(edges) == 82
+    assert len(edges) == 118
+    assert len(build_edges(False, False, False, False)) == 82, "bone-only count"
     assert torch.equal(A, A.T)
     assert torch.all(A.diagonal() == 0), "build_adjacency must not add self-loops"
+
+
+def test_semantic_groups_toggle_independently():
+    """The ablation needs bone-only, each group alone, and all on -- not one
+    all-or-nothing flag."""
+    from models.graph import edge_groups
+
+    groups = edge_groups()
+    expected = {
+        "bone": 82,
+        "intra_hand_fingertips": 20,
+        "inter_hand": 6,
+        "hand_to_face": 8,
+        "wrist_to_shoulder": 2,
+    }
+    assert {k: len(v) for k, v in groups.items()} == expected
+
+    bone = len(build_edges(False, False, False, False))
+    for name, size in expected.items():
+        if name == "bone":
+            continue
+        flags = {k: k == name for k in expected if k != "bone"}
+        assert len(build_edges(**flags)) == bone + size, f"{name} alone"
+
+    # no group duplicates a bone edge or another group's edge
+    all_on = build_edges()
+    assert len({tuple(sorted(e)) for e in all_on}) == len(all_on)
+
+
+def test_semantic_edges_reach_the_adjacency_and_the_edge_mask():
+    """A_hat and M's support both derive from the edge list, so both must pick
+    the new edges up without being told."""
+    from models.graph import LEFT_HAND_OFFSET, RIGHT_HAND_OFFSET
+
+    l_tip, r_tip = LEFT_HAND_OFFSET + 8, RIGHT_HAND_OFFSET + 8
+
+    bone_cell = GCN(C_IN, C_OUT, A=build_adjacency(build_edges(False, False, False, False)),
+                    edge_importance=True, dropout=0.0)
+    full_cell = GCN(C_IN, C_OUT, A=build_adjacency(), edge_importance=True, dropout=0.0)
+
+    # the matched-fingertip edge exists in one graph and not the other
+    assert bone_cell.A_hat[l_tip, r_tip] == 0.0
+    assert full_cell.A_hat[l_tip, r_tip] > 0.0
+    assert bone_cell.support[l_tip, r_tip] == 0.0
+    assert full_cell.support[l_tip, r_tip] > 0.0
+
+    # M's effective size is the support, which grew with the edge list
+    assert int(bone_cell.support.sum()) == 2 * 82 + N_NODES
+    assert int(full_cell.support.sum()) == 2 * 118 + N_NODES
+
+
+def test_semantic_edges_reach_gat_attention():
+    """GAT masks alpha with the same support, so a shortcut must be attendable."""
+    from models.graph import LEFT_HAND_OFFSET, RIGHT_HAND_OFFSET
+    from models.spatial import GAT
+
+    l_tip, r_tip = LEFT_HAND_OFFSET + 8, RIGHT_HAND_OFFSET + 8
+
+    torch.manual_seed(0)
+    cell = GAT(C_IN, C_OUT, A=build_adjacency(), n_heads=2, dropout=0.0)
+    cell.eval()
+    with torch.no_grad():
+        alpha = cell.attention(torch.randn(2, N_NODES, C_IN), 0)
+
+    assert torch.all(alpha[..., l_tip, r_tip] > 0.0), "shortcut not attended"
 
 
 def test_graph_is_connected():
