@@ -12,7 +12,7 @@ import torch.nn.functional as F
 from models.graph import N_NODES, build_adjacency
 from models.spatial import GAT
 
-C_IN, C_OUT, HEADS = 3, 64, 4
+C_IN, C_OUT, HEADS = 4, 64, 4        # C_IN: x, y, z, trust
 V = N_NODES
 
 

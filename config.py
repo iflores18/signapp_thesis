@@ -27,7 +27,9 @@ class Config:
     n_blocks: int = 2        # N: (Spatial -> Temporal) x N
     L_spatial: int = 1       # graph layers inside one spatial cell (1 hop each)
     L_temporal: int = 1      # encoder / recurrent layers inside one temporal cell
-    C_in: int = 3            # x, y, z per joint
+    # x, y, z plus a trust channel in [0, 1] (section 2a of the pipeline):
+    # per-landmark visibility for pose, a block-detected flag for face and hands.
+    C_in: int = 4
     V: int = 75              # joints in the skeleton graph
     hidden: int = 64         # channel width after the first spatial block
     n_heads: int = 4

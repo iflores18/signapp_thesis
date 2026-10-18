@@ -12,7 +12,7 @@ import torch.nn as nn
 from models.model import STModel
 from models.temporal import TransformerTemporalCell
 
-C_IN, HIDDEN, V, HEADS, N_CLASSES = 3, 16, 6, 4, 5
+C_IN, HIDDEN, V, HEADS, N_CLASSES = 4, 16, 6, 4, 5        # C_IN: x, y, z, trust
 
 
 class DummySpatial(nn.Module):
