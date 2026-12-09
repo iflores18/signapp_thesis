@@ -378,6 +378,9 @@ def test_matches_pyg_gcnconv():
     theirs.eval()
 
     with torch.no_grad():
+        # The bias initialises to zero, so copying it as-is would compare
+        # 0 against 0 and leave the bias path unchecked.
+        ours.bias[0].copy_(torch.randn(C_OUT))
         # PyG stores [out, in]; ours is [in, out]
         theirs.lin.weight.copy_(ours.weight[0].t())
         theirs.bias.copy_(ours.bias[0])
@@ -387,8 +390,23 @@ def test_matches_pyg_gcnconv():
 
     got = ours(x, mask)[0, 0]                                  # ReLU applied
     expected = torch.relu(theirs(x[0, 0], edge_index))
-
     torch.testing.assert_close(got, expected, rtol=1e-5, atol=1e-6)
+
+    # ReLU hides every negative pre-activation, so the comparison above checks
+    # only about half the entries. Negating W and b flips the sign of the
+    # pre-activation (the propagation is linear), which exposes the other half.
+    with torch.no_grad():
+        ours.weight[0].neg_()
+        ours.bias[0].neg_()
+        theirs.lin.weight.neg_()
+        theirs.bias.neg_()
+
+    got_neg = ours(x, mask)[0, 0]
+    expected_neg = torch.relu(theirs(x[0, 0], edge_index))
+    torch.testing.assert_close(got_neg, expected_neg, rtol=1e-5, atol=1e-6)
+
+    # together the two passes compare every entry with a non-zero pre-activation
+    assert ((got > 0) | (got_neg > 0)).float().mean() > 0.99
 
 
 def test_matches_hand_computed_toy_graph():

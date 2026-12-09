@@ -260,3 +260,162 @@ def test_readout_rejects_fully_padded_row():
 
     with pytest.raises(ValueError, match="at least one real frame"):
         model(x, mask)
+
+
+# --- the assembled model with the real cells ---------------------------------
+#
+# Everything above wires STModel with stand-in spatial cells. These run the four
+# real spatial x temporal configurations end to end, because the properties that
+# matter (padding, batch invariance, seam rule, no weight sharing) are properties
+# of the assembly, not of any one cell.
+
+from models.graph import N_NODES, build_adjacency          # noqa: E402
+from models.model import masked_max_pool                   # noqa: E402
+from models.spatial import GAT, GCN                         # noqa: E402
+from models.temporal import BiLSTMTemporalCell              # noqa: E402
+
+REAL_CONFIGS = [
+    pytest.param(s, t, id=f"{s.__name__}-{t.__name__}")
+    for s in (GCN, GAT)
+    for t in (TransformerTemporalCell, BiLSTMTemporalCell)
+]
+REAL_HIDDEN, REAL_V = 64, N_NODES
+
+
+def make_real_model(spatial_cls, temporal_cls, n_blocks=3, L_spatial=1, L_temporal=1):
+    torch.manual_seed(0)
+    model = STModel(
+        spatial_cls=spatial_cls,
+        temporal_cls=temporal_cls,
+        n_blocks=n_blocks,
+        C_in=C_IN,
+        hidden=REAL_HIDDEN,
+        n_classes=N_CLASSES,
+        A=build_adjacency(),
+        L_spatial=L_spatial,
+        L_temporal=L_temporal,
+        n_heads=HEADS,
+        dropout=0.0,
+    )
+    model.eval()
+    return model
+
+
+@pytest.mark.parametrize("spatial_cls, temporal_cls", REAL_CONFIGS)
+def test_real_model_padding_zero_after_every_block(spatial_cls, temporal_cls, monkeypatch):
+    """The re-zero after each seam, observed where the next stage reads it.
+
+    The seam LayerNorm maps an all-zero row to its bias, so with a non-zero bias
+    the re-zero is load-bearing: without it these positions would read 0.3.
+    The input's padded frames are deliberately noise, not zeros, so block 0's
+    projection also writes into them.
+    """
+    import models.model as model_module
+
+    n_blocks, N, T, real = 3, 2, 12, 5
+    model = make_real_model(spatial_cls, temporal_cls, n_blocks=n_blocks)
+    with torch.no_grad():
+        for norm in model.seam_norm:
+            norm.bias.fill_(0.3)
+
+    seen = []
+    for cell in model.spatial[1:]:
+        cell.register_forward_pre_hook(lambda mod, args: seen.append(args[0].detach().clone()))
+    real_pool = model_module.masked_max_pool
+
+    def capturing_pool(x, mask):
+        seen.append(x.detach().clone())
+        return real_pool(x, mask)
+
+    monkeypatch.setattr(model_module, "masked_max_pool", capturing_pool)
+
+    mask = torch.zeros(N, T, dtype=torch.bool)
+    mask[0, :real] = True
+    mask[1, :] = True
+    logits = model(torch.randn(N, T, REAL_V, C_IN), mask)
+
+    assert torch.isfinite(logits).all()
+    assert len(seen) == n_blocks, "a block's output was not observed"
+    for block, h in enumerate(seen):
+        assert torch.all(h[0, real:] == 0.0), f"block {block} left padding non-zero"
+        assert not torch.all(h[0, :real] == 0.0), f"block {block} zeroed real frames"
+
+
+@pytest.mark.parametrize("spatial_cls, temporal_cls", REAL_CONFIGS)
+def test_real_model_batch_invariance(spatial_cls, temporal_cls):
+    """Same clip alone (T=5) and padded inside a longer batch (T=12) gives the
+    same logits, in every configuration, through every block and the readout."""
+    model = make_real_model(spatial_cls, temporal_cls)
+    torch.manual_seed(1)
+    short_len, long_len = 5, 12
+    clip = torch.randn(short_len, REAL_V, C_IN)
+    other = torch.randn(long_len, REAL_V, C_IN)
+
+    with torch.no_grad():
+        alone = model(clip.unsqueeze(0), torch.ones(1, short_len, dtype=torch.bool))
+
+        x = torch.zeros(2, long_len, REAL_V, C_IN)
+        x[0, :short_len] = clip
+        x[1] = other
+        mask = torch.zeros(2, long_len, dtype=torch.bool)
+        mask[0, :short_len] = True
+        mask[1, :] = True
+        batched = model(x, mask)
+
+    assert torch.allclose(alone[0], batched[0], rtol=1e-5, atol=1e-5), (
+        (alone[0] - batched[0]).abs().max()
+    )
+
+
+def test_masked_max_pool_rejects_fully_padded_row():
+    """The readout's own guard. test_readout_rejects_fully_padded_row goes
+    through the model, where the first temporal cell raises before the readout
+    is reached, so it does not exercise this check."""
+    x = torch.randn(2, 6, V, HIDDEN)
+    mask = torch.ones(2, 6, dtype=torch.bool)
+    mask[1, :] = False
+    with pytest.raises(ValueError, match="at least one real frame"):
+        masked_max_pool(x, mask)
+
+
+def test_seam_projection_rule_with_real_cells():
+    """The stand-in version above cannot see what the real cells do to widths.
+    With the real GCN/GAT and Transformer/BiLSTM, all four configurations must
+    reach the same per-seam decision."""
+    decisions = {}
+    for param in REAL_CONFIGS:
+        spatial_cls, temporal_cls = param.values
+        model = make_real_model(spatial_cls, temporal_cls, n_blocks=3)
+        decisions[param.id] = [type(p).__name__ for p in model.seam_proj]
+
+    assert len(set(map(tuple, decisions.values()))) == 1, decisions
+    assert next(iter(decisions.values())) == ["Linear", "Identity", "Identity"]
+
+
+@pytest.mark.parametrize("spatial_cls, temporal_cls", REAL_CONFIGS)
+def test_real_blocks_share_no_storage(spatial_cls, temporal_cls):
+    """No tensor storage shared between blocks, in any part of a block."""
+    model = make_real_model(spatial_cls, temporal_cls, n_blocks=3)
+
+    def storages(block):
+        parts = (model.spatial[block], model.temporal[block],
+                 model.seam_norm[block], model.seam_proj[block])
+        return {p.data_ptr() for part in parts for p in part.parameters()}
+
+    blocks = [storages(b) for b in range(model.n_blocks)]
+    for i in range(len(blocks)):
+        for j in range(i + 1, len(blocks)):
+            assert not blocks[i] & blocks[j], f"blocks {i} and {j} share weights"
+
+
+@pytest.mark.parametrize("temporal_cls", [TransformerTemporalCell, BiLSTMTemporalCell])
+def test_real_depth_arrangements_differ(temporal_cls):
+    """(N=1, L_temporal=3) and (N=3, L_temporal=1) both build with the real
+    cells, and are different models."""
+    pipeline = make_real_model(GCN, temporal_cls, n_blocks=1, L_temporal=3)
+    interleaved = make_real_model(GCN, temporal_cls, n_blocks=3, L_temporal=1)
+
+    assert len(pipeline.temporal) == 1 and pipeline.temporal[0].num_layers == 3
+    assert len(interleaved.temporal) == 3
+    assert all(t.num_layers == 1 for t in interleaved.temporal)
+    assert n_params(pipeline) != n_params(interleaved)

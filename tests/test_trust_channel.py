@@ -70,20 +70,45 @@ def test_blocks_are_contiguous_and_cover_the_vector(nb):
     assert blocks[-1].stop == nb["FEATURE_DIM"]
 
 
+CHANNEL_COUNT_PATTERNS = [
+    # reshape(..., N_x, 3) or * 3 on a landmark count
+    re.compile(r"reshape\([^)]*,\s*3\s*\)"),
+    re.compile(r"N_(POSE|FACE|HAND)\s*\*\s*3\b"),
+    # a channel-count name assigned or passed the literal 3
+    re.compile(r"\b(C_in|C_IN|N_CHANNELS|N_COORDS|in_channels)\s*(:\s*int\s*)?=\s*3\b"),
+]
+
+
+def channel_count_offenders(text):
+    offenders = []
+    for line in text.splitlines():
+        code = line.split("#")[0]
+        if any(p.search(code) for p in CHANNEL_COUNT_PATTERNS):
+            offenders.append(line.strip())
+    return offenders
+
+
+def test_scan_catches_known_offenders():
+    """The scan must not pass for lack of matching anything."""
+    for bad in ["x.reshape(n, N_POSE, 3)", "np.zeros(N_HAND * 3)", "N_CHANNELS = 3",
+                "C_in: int = 3", "GCN(in_channels=3, out_channels=64)"]:
+        assert channel_count_offenders(bad), f"scan missed {bad!r}"
+    assert not channel_count_offenders("points[..., :3]  # x, y, z")
+
+
 def test_no_hardcoded_three_channel_assumption():
-    """Every channel count must come from N_CHANNELS or config, not a literal."""
+    """Every channel count must come from N_CHANNELS or config, not a literal.
+    Scans the notebook and every Python source outside tests."""
     nb_src = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
     offenders = []
     for cell in nb_src["cells"]:
-        if cell["cell_type"] != "code":
-            continue
-        for lineno, line in enumerate("".join(cell["source"]).splitlines(), 1):
-            code = line.split("#")[0]
-            # reshape(..., N_x, 3) or * 3 on a landmark count
-            if re.search(r"reshape\([^)]*,\s*3\s*\)", code):
-                offenders.append(line.strip())
-            if re.search(r"N_(POSE|FACE|HAND)\s*\*\s*3\b", code):
-                offenders.append(line.strip())
+        if cell["cell_type"] == "code":
+            offenders += channel_count_offenders("".join(cell["source"]))
+    sources = sorted((REPO / "models").glob("*.py")) + sorted(REPO.glob("*.py"))
+    assert len(sources) > 5, "scan found too few source files"
+    for path in sources:
+        offenders += [f"{path.name}: {o}"
+                      for o in channel_count_offenders(path.read_text(encoding="utf-8"))]
     assert not offenders, f"hardcoded 3-channel assumptions: {offenders}"
 
     config_src = (REPO / "config.py").read_text(encoding="utf-8")
@@ -165,17 +190,174 @@ def test_to_nodes_keeps_four_channels(nb):
     np.testing.assert_array_equal(nodes[..., : nb["N_POSE"], 3], pose_trust)
 
 
-def test_trust_channel_is_in_unit_range_and_zero_for_zeroed_blocks(nb):
-    """A zeroed block reads as zero trust, which is what the channel must mean."""
-    x = synthetic_frames(nb)
-    x[:, nb["LEFT_HAND"]] = 0.0                        # simulate a failed hand
+def notebook_cell(marker):
+    """Source of the first code cell containing `marker`."""
+    nbk = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+    for cell in nbk["cells"]:
+        src = "".join(cell["source"])
+        if cell["cell_type"] == "code" and marker in src:
+            return src
+    raise AssertionError(f"no notebook cell contains {marker!r}")
 
-    for name in ("POSE", "FACE", "LEFT_HAND", "RIGHT_HAND"):
-        trust = x[:, nb[name]].reshape(len(x), -1, 4)[..., 3]
-        assert trust.min() >= 0.0 and trust.max() <= 1.0, f"{name} out of [0,1]"
 
-    lh_trust = x[:, nb["LEFT_HAND"]].reshape(len(x), -1, 4)[..., 3]
-    assert np.all(lh_trust == 0.0)
+@pytest.fixture(scope="module")
+def pipeline(nb):
+    """The notebook's extract_keypoints, normalize_sequence and to_nodes."""
+    ns = dict(nb)
+    src = notebook_cell("def extract_keypoints")
+    body = src[src.index("def extract_keypoints"):]
+    exec(compile(body[: body.index("\nprint(")], "<nb-extract>", "exec"), ns)
+    src = notebook_cell("def normalize_sequence")
+    exec(compile(src[src.index("def normalize_sequence"): src.index("for row in splits_df")],
+                 "<nb-normalize>", "exec"), ns)
+    src = notebook_cell("def to_nodes")
+    exec(compile(src[: src.index("for split in")], "<nb-nodes>", "exec"), ns)
+    return ns
+
+
+def fake_results(rng, pose=True, face=True, left=True, right=True):
+    """Stand-in for a MediaPipe Holistic result with the attributes
+    extract_keypoints reads. Face and hand landmarks carry visibility 0.0, as
+    the real build does, so a wrong trust source would show up as 0."""
+    from types import SimpleNamespace as NS
+
+    def landmarks(n, with_visibility):
+        return NS(landmark=[
+            NS(x=float(a), y=float(b), z=float(c),
+               visibility=float(rng.uniform()) if with_visibility else 0.0)
+            for a, b, c in rng.uniform(0.1, 0.9, size=(n, 3))
+        ])
+
+    return NS(
+        pose_landmarks=landmarks(33, True) if pose else None,
+        face_landmarks=landmarks(468, False) if face else None,
+        left_hand_landmarks=landmarks(21, False) if left else None,
+        right_hand_landmarks=landmarks(21, False) if right else None,
+    )
+
+
+BLOCKS = ("POSE", "FACE", "LEFT_HAND", "RIGHT_HAND")
+DETECTION_CASES = [
+    dict(),
+    dict(left=False),
+    dict(right=False),
+    dict(face=False),
+    dict(pose=False),
+    dict(pose=False, face=False, left=False, right=False),
+]
+
+
+@pytest.mark.parametrize("missing", DETECTION_CASES, ids=lambda d: "-".join(d) or "all")
+def test_extracted_trust_channel(pipeline, missing):
+    """Run the real extract_keypoints: trust in [0, 1] everywhere, a zeroed
+    block zero in all four channels, pose trust equal to the visibility, and
+    face and hand trust exactly 1.0 when the block was detected."""
+    rng = np.random.default_rng(0)
+    results = fake_results(rng, **missing)
+    vec = pipeline["extract_keypoints"](results)
+
+    assert vec.shape == (pipeline["FEATURE_DIM"],)
+    assert np.isfinite(vec).all()
+    nodes = pipeline["to_nodes"](vec[None])[0]          # [V, 4]
+    assert nodes.shape == (V, 4)
+    assert nodes[:, 3].min() >= 0.0 and nodes[:, 3].max() <= 1.0
+
+    present = {"POSE": results.pose_landmarks, "FACE": results.face_landmarks,
+               "LEFT_HAND": results.left_hand_landmarks,
+               "RIGHT_HAND": results.right_hand_landmarks}
+    for name in BLOCKS:
+        block = vec[pipeline[name]].reshape(-1, 4)
+        if present[name] is None:
+            assert np.all(block == 0.0), f"{name}: missing block not all zero"
+        elif name == "POSE":
+            expected = [present[name].landmark[i].visibility
+                        for i in pipeline["POSE_LANDMARK_IDS"]]
+            np.testing.assert_array_equal(block[:, 3], expected)
+        else:
+            assert np.all(block[:, 3] == 1.0), f"{name}: detected block not trust 1.0"
+
+
+def test_extracted_frames_stack_to_four_channel_nodes(pipeline):
+    """[N, T, V, 4] out of the real extraction and to_nodes, trust in [0, 1]."""
+    rng = np.random.default_rng(1)
+    frames = [pipeline["extract_keypoints"](fake_results(rng, **case))
+              for case in DETECTION_CASES]
+    nodes = pipeline["to_nodes"](np.stack(frames)[None])
+
+    assert nodes.shape == (1, len(frames), V, 4)
+    assert nodes[..., 3].min() >= 0.0 and nodes[..., 3].max() <= 1.0
+
+
+def run_padding_and_standardisation(pipeline, tmp_path):
+    """Execute notebook sections 6 and 7 on a small synthetic split in tmp_path."""
+    import pandas as pd
+
+    rng = np.random.default_rng(2)
+    seq_dir, out_dir = tmp_path / "sequences_normalized", tmp_path / "split_dataset"
+    out_dir.mkdir()
+    rows = []
+    # trust varies over real frames and some blocks go missing, as in real clips
+    for i, (split, n_frames) in enumerate(
+        [("train", 3), ("train", 7), ("train", 5), ("val", 4), ("test", 6)]
+    ):
+        frames = [
+            pipeline["extract_keypoints"](
+                fake_results(rng, **DETECTION_CASES[(i + t) % len(DETECTION_CASES)])
+            )
+            for t in range(n_frames)
+        ]
+        clip = f"P/sign_{i % 2}/clip_{i}"
+        path = (seq_dir / clip).with_suffix(".npy")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        np.save(path, pipeline["normalize_sequence"](np.stack(frames).astype(np.float32)))
+        rows.append({"clip": clip, "label": f"sign_{i % 2}", "n_frames": n_frames,
+                     "split": split})
+    (out_dir / "split_config.json").write_text(
+        json.dumps({"labels": ["sign_0", "sign_1"]}), encoding="utf-8"
+    )
+
+    ns = dict(pipeline, json=json, splits_df=pd.DataFrame(rows),
+              DIR_SEQUENCES_NORM=seq_dir, DIR_DATASET=out_dir)
+    exec(compile(notebook_cell("MAX_LEN = int("), "<nb-pad>", "exec"), ns)
+    exec(compile(notebook_cell("feature_stats.npz"), "<nb-standardise>", "exec"), ns)
+    return out_dir
+
+
+def test_padded_positions_are_zero_in_all_channels(pipeline, tmp_path):
+    """Section 6, the real padding producer: every padded frame is zero in all
+    four channels, trust included, and real frames keep trust in [0, 1]."""
+    out_dir = run_padding_and_standardisation(pipeline, tmp_path)
+
+    for split in ("train", "val", "test"):
+        data = np.load(out_dir / f"{split}.npz")
+        nodes = pipeline["to_nodes"](data["X"])
+        for clip, length in zip(nodes, data["lengths"]):
+            assert np.all(clip[length:] == 0.0), f"{split}: padding not zero"
+            trust = clip[:length, :, 3]
+            assert trust.min() >= 0.0 and trust.max() <= 1.0
+        if split == "train":
+            assert (data["lengths"] < data["X"].shape[1]).any(), (
+                "no clip in train is padded, so the check above was vacuous"
+            )
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="Section 7 z-scores every column, the trust channel included, which "
+           "takes it out of [0, 1] and turns detected-block trust of 1.0 into 0.0. "
+           "Open design decision; see HANDOFF.md, item 2. Remove this marker once "
+           "section 7 leaves channel 3 alone.",
+)
+def test_standardisation_keeps_trust_in_unit_range(pipeline, tmp_path):
+    """What the model actually reads, if training uses *_standardized.npz."""
+    out_dir = run_padding_and_standardisation(pipeline, tmp_path)
+
+    raw = np.load(out_dir / "train.npz")
+    std = np.load(out_dir / "train_standardized.npz")
+    for x_raw, x_std, length in zip(raw["X"], std["X"], raw["lengths"]):
+        before = pipeline["to_nodes"](x_raw[:length])[..., 3]
+        after = pipeline["to_nodes"](x_std[:length])[..., 3]
+        np.testing.assert_array_equal(after, before)
 
 
 # --- the model at C_in = 4 -----------------------------------------------------

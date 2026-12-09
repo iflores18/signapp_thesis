@@ -51,8 +51,13 @@ def test_has_no_transformer_machinery():
     """Nothing borrowed from the other arm: no PE, no conv, no internal norm."""
     import torch.nn as nn
 
+    from models.temporal import SinusoidalPositionalEncoding
+
     cell = make_cell()
     assert not hasattr(cell, "pos_encoding") or cell.pos_encoding is None
+    # The attribute check alone passes if PE is stored under another name.
+    assert not any(isinstance(m, SinusoidalPositionalEncoding) for m in cell.modules())
+    assert not any("pe" in n.split(".")[-1] for n, _ in cell.named_buffers())
     assert not any(isinstance(m, nn.Conv1d) for m in cell.modules())
     assert not any(isinstance(m, nn.LayerNorm) for m in cell.modules())
 
