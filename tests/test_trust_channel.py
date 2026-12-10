@@ -9,50 +9,31 @@ gets dropped on the way into the model, nothing errors.
 
 import json
 import re
-from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 
+import layout
+from models import graph as graph_module
 from models.graph import N_NODES, build_adjacency
 from models.model import STModel
 from models.spatial import GAT, GCN
 from models.temporal import BiLSTMTemporalCell, TransformerTemporalCell
-
-REPO = Path(__file__).resolve().parent.parent
-NOTEBOOK = REPO / "data_pipeline.ipynb"
+from tests.notebook_helpers import (
+    BLOCKS,
+    DETECTION_CASES,
+    NOTEBOOK,
+    REPO,
+    fake_results,
+    write_split_dataset,
+)
 
 C_IN, HIDDEN, N_CLASSES = 4, 64, 10
 V = N_NODES
 
-
-# --- the notebook's own definitions -------------------------------------------
-
-
-def notebook_namespace():
-    """Execute the pipeline's definition cells, without the slow MediaPipe loop."""
-    nb = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
-    ns = {}
-    for cell in nb["cells"]:
-        if cell["cell_type"] != "code":
-            continue
-        src = "".join(cell["source"])
-        if "frame_dirs = sorted" in src or "cv2.VideoCapture" in src:
-            continue
-        if "def extract_keypoints" in src:
-            src = src[: src.index("def extract_keypoints")]
-            src = src.replace("import mediapipe as mp", "").replace(
-                "mp_holistic = mp.solutions.holistic", ""
-            )
-            exec(compile(src, "<nb-defs>", "exec"), ns)
-            break
-    return ns
-
-
-@pytest.fixture(scope="module")
-def nb():
-    return notebook_namespace()
+# The `nb` (section 2a definitions) and `pipeline` (extract_keypoints,
+# normalize_sequence, to_nodes) fixtures live in conftest.py.
 
 
 def test_feature_dim_is_four_channels_per_landmark(nb):
@@ -168,83 +149,30 @@ def test_normalisation_leaves_channel_three_untouched(nb):
 # --- to_nodes keeps all four ---------------------------------------------------
 
 
-def test_to_nodes_keeps_four_channels(nb):
-    ns = dict(nb)
-    nbk = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
-    for cell in nbk["cells"]:
-        src = "".join(cell["source"])
-        if cell["cell_type"] == "code" and "def to_nodes" in src:
-            body = src[: src.index("for split in")]
-            exec(compile(body, "<nb-nodes>", "exec"), ns)
-            break
-    assert "to_nodes" in ns
+def test_to_nodes_keeps_four_channels(nb, pipeline):
+    """Section 8 binds the shared layout.to_nodes, and that regrouping keeps all
+    four channels: checked against a block-by-block regrouping built from
+    section 2a's own column slices."""
+    assert pipeline["to_nodes"] is layout.to_nodes, "section 8 no longer uses layout.to_nodes"
+    assert pipeline["N_COORDS"] == 4
 
     x = synthetic_frames(nb)[None]                     # [1, T, FEATURE_DIM]
-    nodes = ns["to_nodes"](x)
-
+    nodes = pipeline["to_nodes"](x)
     assert nodes.shape == (1, len(x[0]), V, 4)
-    assert ns["N_COORDS"] == 4
 
-    # channel 3 of the node tensor matches the trust values in the flat vector
-    pose_trust = x[..., nb["POSE"]].reshape(1, -1, nb["N_POSE"], 4)[..., 3]
-    np.testing.assert_array_equal(nodes[..., : nb["N_POSE"], 3], pose_trust)
-
-
-def notebook_cell(marker):
-    """Source of the first code cell containing `marker`."""
-    nbk = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
-    for cell in nbk["cells"]:
-        src = "".join(cell["source"])
-        if cell["cell_type"] == "code" and marker in src:
-            return src
-    raise AssertionError(f"no notebook cell contains {marker!r}")
+    blockwise = np.concatenate([
+        x[..., nb[name]].reshape(1, len(x[0]), -1, nb["N_CHANNELS"]) for name in BLOCKS
+    ], axis=-2)
+    np.testing.assert_array_equal(nodes, blockwise)
 
 
-@pytest.fixture(scope="module")
-def pipeline(nb):
-    """The notebook's extract_keypoints, normalize_sequence and to_nodes."""
-    ns = dict(nb)
-    src = notebook_cell("def extract_keypoints")
-    body = src[src.index("def extract_keypoints"):]
-    exec(compile(body[: body.index("\nprint(")], "<nb-extract>", "exec"), ns)
-    src = notebook_cell("def normalize_sequence")
-    exec(compile(src[src.index("def normalize_sequence"): src.index("for row in splits_df")],
-                 "<nb-normalize>", "exec"), ns)
-    src = notebook_cell("def to_nodes")
-    exec(compile(src[: src.index("for split in")], "<nb-nodes>", "exec"), ns)
-    return ns
-
-
-def fake_results(rng, pose=True, face=True, left=True, right=True):
-    """Stand-in for a MediaPipe Holistic result with the attributes
-    extract_keypoints reads. Face and hand landmarks carry visibility 0.0, as
-    the real build does, so a wrong trust source would show up as 0."""
-    from types import SimpleNamespace as NS
-
-    def landmarks(n, with_visibility):
-        return NS(landmark=[
-            NS(x=float(a), y=float(b), z=float(c),
-               visibility=float(rng.uniform()) if with_visibility else 0.0)
-            for a, b, c in rng.uniform(0.1, 0.9, size=(n, 3))
-        ])
-
-    return NS(
-        pose_landmarks=landmarks(33, True) if pose else None,
-        face_landmarks=landmarks(468, False) if face else None,
-        left_hand_landmarks=landmarks(21, False) if left else None,
-        right_hand_landmarks=landmarks(21, False) if right else None,
-    )
-
-
-BLOCKS = ("POSE", "FACE", "LEFT_HAND", "RIGHT_HAND")
-DETECTION_CASES = [
-    dict(),
-    dict(left=False),
-    dict(right=False),
-    dict(face=False),
-    dict(pose=False),
-    dict(pose=False, face=False, left=False, right=False),
-]
+def test_layout_matches_section_2a(nb):
+    """layout.py and the notebook describe the same vector."""
+    assert (layout.N_CHANNELS, layout.FEATURE_DIM) == (nb["N_CHANNELS"], nb["FEATURE_DIM"])
+    for name in BLOCKS:
+        assert getattr(layout, name) == nb[name], f"{name} columns differ"
+    assert nb["POSE_LANDMARK_IDS"] == graph_module.POSE_LANDMARK_IDS
+    assert nb["FACE_LANDMARK_IDS"] == graph_module.FACE_LANDMARK_IDS
 
 
 @pytest.mark.parametrize("missing", DETECTION_CASES, ids=lambda d: "-".join(d) or "all")
@@ -288,45 +216,11 @@ def test_extracted_frames_stack_to_four_channel_nodes(pipeline):
     assert nodes[..., 3].min() >= 0.0 and nodes[..., 3].max() <= 1.0
 
 
-def run_padding(pipeline, tmp_path):
-    """Execute notebook section 6 on a small synthetic split in tmp_path."""
-    import pandas as pd
-
-    rng = np.random.default_rng(2)
-    seq_dir, out_dir = tmp_path / "sequences_normalized", tmp_path / "split_dataset"
-    out_dir.mkdir()
-    rows = []
-    # trust varies over real frames and some blocks go missing, as in real clips
-    for i, (split, n_frames) in enumerate(
-        [("train", 3), ("train", 7), ("train", 5), ("val", 4), ("test", 6)]
-    ):
-        frames = [
-            pipeline["extract_keypoints"](
-                fake_results(rng, **DETECTION_CASES[(i + t) % len(DETECTION_CASES)])
-            )
-            for t in range(n_frames)
-        ]
-        clip = f"P/sign_{i % 2}/clip_{i}"
-        path = (seq_dir / clip).with_suffix(".npy")
-        path.parent.mkdir(parents=True, exist_ok=True)
-        np.save(path, pipeline["normalize_sequence"](np.stack(frames).astype(np.float32)))
-        rows.append({"clip": clip, "label": f"sign_{i % 2}", "n_frames": n_frames,
-                     "split": split})
-    (out_dir / "split_config.json").write_text(
-        json.dumps({"labels": ["sign_0", "sign_1"]}), encoding="utf-8"
-    )
-
-    ns = dict(pipeline, json=json, splits_df=pd.DataFrame(rows),
-              DIR_SEQUENCES_NORM=seq_dir, DIR_DATASET=out_dir)
-    exec(compile(notebook_cell("MAX_LEN = int("), "<nb-pad>", "exec"), ns)
-    return out_dir
-
-
 def test_padded_positions_are_zero_in_all_channels(pipeline, tmp_path):
     """Section 6, the real padding producer: every padded frame is zero in all
     four channels, trust included, and real frames keep trust in [0, 1]. This
     is the data the model reads: section 7 standardisation is retired."""
-    out_dir = run_padding(pipeline, tmp_path)
+    out_dir, _ = write_split_dataset(pipeline, tmp_path)
 
     for split in ("train", "val", "test"):
         data = np.load(out_dir / f"{split}.npz")

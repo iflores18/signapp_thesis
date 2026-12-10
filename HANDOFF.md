@@ -1,6 +1,6 @@
 # signapp — status report and handoff
 
-Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Suite: 148 passed (`uv run pytest -q`, ~40 s). The expected-failure test that documented the §7 bug was deleted once §7 was retired.
+Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py` was built. Suite: 172 passed (`uv run pytest -q`, ~50 s).
 
 ## Project in one paragraph
 
@@ -41,10 +41,23 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
 | 5 | Centres on the mid-shoulder point and divides by shoulder width. Applies to channels 0–2 only; trust is left untouched and undetected landmarks stay at 0 | `sequences_normalized/` |
 | 6 | Zero-pads every clip to `MAX_LEN` (derived from the data) and stores the true lengths | `{split}.npz` with `X`, `y`, `lengths` |
 | ~~7~~ | **Retired.** The per-feature z-score now sits inert in *Appendix A* at the end of the notebook, behind `RUN_RETIRED_STANDARDIZATION = False`. It is not a pipeline step. | none |
-| 8 | `to_nodes`: flat vector → `(…, 75, 4)`; reads `{split}.npz` from §6 | |
+| 8 | `to_nodes`: flat vector → `(…, 75, 4)`, imported from `layout.py` (shared with `data.py`); asserts §2a's layout equals `layout.py`'s. Reads `{split}.npz` from §6 | |
 | 9 | Report on the graph the model uses, imported from `models/graph.py`: edges per group, then degree, connectivity and fingertip-to-fingertip hops for bone-only (82 edges) and the default (118 edges). Saves nothing; the model builds its adjacency at runtime from `models/graph.py`. Until 2026-12-09 this cell kept its own bone-only copy of the graph; it was never loaded by the model | |
 
 **Run order:** 0 → (1 → 2a → 2b, only when re-extracting) → 3 → 4 → 5 → 6 → 8 → 9. Section numbers are kept as they were, so 7 is a deliberate gap. Verified on 2026-12-09 by running §2a–§9 and the appendix on a 30-clip subset: everything runs, and the appendix prints that it was skipped.
+
+### Data loading: `layout.py`, `data.py`
+
+- **`layout.py`**: the single definition of the flat-vector layout. It holds `N_CHANNELS` = 4, `FEATURE_DIM` = 300, the four block column slices, and `to_nodes` (one reshape of the last axis). Node counts come from `models/graph.py`. The notebook's §8 imports `to_nodes` from here.
+- **`data.py`**:
+  - `SkeletonDataset(dataset_dir, split)` reads `{split}.npz`, `split_config.json` and `splits.csv` from `dataset_dir`.
+  - `ds[i]` returns `(clip, label)`: `clip` is a float32 tensor `[T_i, 75, C]`, already trimmed to its real length; `label` is an int. C comes from `feature_dim`.
+  - It also exposes `clips`, `signers` (first component of the clip path, e.g. `P_09`), `lengths`, `labels`, `label_names` and `path`.
+  - Signer ids come from `splits.csv`, matched to the npz rows by order. That match is checked row by row (clip count, `n_frames` vs `lengths`, label vs `y`), and the Dataset raises if it fails.
+  - It also raises on: a clip of length 0, a `feature_dim` that isn't a multiple of 75, an `X` width that disagrees with `feature_dim`, labels out of range, and an unknown split name.
+- **`collate_fn(batch)`** returns `x [N, T, V, C]`, zero-padded to the longest clip **in that batch**; `mask [N, T]` bool, built from the lengths and never inferred from values; and `label [N]` long. It raises on an empty clip or mismatched shapes. Nothing here takes `batch_size`.
+- **Checked on real data** (2026-12-10): a 30-clip subset rebuilt in the 300-value layout, run through the notebook's §3–§9, then Dataset → DataLoader (batch size 8) → `STModel`. Batches padded to their own longest clip (172, 115, 112), every padded value was 0, trust stayed in [0, 1], and all four configurations ran forward with finite output.
+- **Not implemented, possible later optimisation: length-bucketed batching.** On the real training lengths, global padding to `MAX_LEN` wastes 39.0% of positions. Per-batch padding in random order still wastes 25.3% (batch size 8), 28.5% (16) or 31.1% (32). Bucketing would cut that further, but it interacts with shuffling.
 
 ### Models: `models/`
 
@@ -69,7 +82,7 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
   - The forward pass takes `x: [N, T, V, C_in]` and `mask: [N, T]` (bool, True = real frame) and returns logits `[N, n_classes]`.
 - **`config.py`**: a `Config` dataclass with batch size 16, lr 1e-3, 100 epochs, `n_blocks` 2, `L_spatial` 1, `L_temporal` 1, `C_in` 4, `V` 75, `hidden` 64, `n_heads` 4, dropout 0.1, `n_classes` 10. **Modules never read `Config`**: only `main.py` should build objects from it.
 
-### Tests: `tests/`, 103 test functions
+### Tests: `tests/`, 120 test functions (172 collected with parametrisation)
 
 `test_shapes`, `test_masking`, `test_pos_encoding`, `test_depth`, `test_bilstm`, `test_spatial` (includes `test_graph_matches_pipeline` and `test_graph_is_connected`), `test_gat`, `test_trust_channel`. Some tests execute notebook cells to check that the notebook definitions agree with the `models/` code.
 
@@ -77,12 +90,10 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
 
 ## 2. What is still a placeholder
 
-Every one of these raises `NotImplementedError`. As a result, nothing can train or evaluate yet.
+Every one of these raises `NotImplementedError`. The data path (`data.py`) is done; training and evaluation are not.
 
 | File | Stubs | Contract already written in the docstring |
 |---|---|---|
-| `data.py` | `SkeletonDataset.__init__(manifest_path, keypoints_dir, split)`, `__len__`, `__getitem__` | Yields `(clip [T_i, V, C], label)`. Clips keep their real length: no resampling. |
-| `data.py` | `collate_fn` | Pads to the **longest clip in the batch** and returns `x [N,T,V,C]` (zero-padded), `mask [N,T]` bool, `label [N]` long |
 | `train.py` | `train_one_epoch(model, loader, optimizer, criterion, device)`, `train(model, train_loader, val_loader, config, device)` | |
 | `evaluate.py` | `evaluate(model, loader, device)` → `(loss, top1, top5)`; `confusion(model, loader, device, n_classes)` | |
 | `main.py` | `main()` | Builds every object from `Config` and runs one configuration. Batch size lives only in `Config` and `main.py`. |
@@ -95,7 +106,7 @@ Every one of these raises `NotImplementedError`. As a result, nothing can train 
 2. **Resolved: §7 standardisation is retired.** It scrambled the trust channel and the zero-means-missing convention. See **Decision: §7 standardisation is retired**, below.
 3. **Fixed: `keypoint_dim` and the §8 comment.** §3 now writes `"keypoint_dim": FEATURE_DIM` (= 300) instead of the literal 291, and the §4 comment says `(n_frames, FEATURE_DIM)`. 291 was the feature size of the notebook's first version (`8341435`: 33 pose × 4 + 11 face × 3 + 2 × 21 × 3); nothing has ever read it. **Consumers should read `feature_dim`** (written by §6), not `keypoint_dim`. The `split_config.json` on disk still says 291, because it describes the stale 237-value data; it is rewritten correctly on the next pipeline run. The stale comment at the top of §8 (which said visibility was dropped) is fixed. It was only a comment: `to_nodes` keeps all four channels, which `test_to_nodes_keeps_four_channels` checks.
 4. **Fixed: stale text in `models/graph.py`.** The docstring now says 300 values and lists the four shortcut groups, and the comment about MediaPipe edges points to `tests/test_spatial.py::test_pose_edges_match_mediapipe`.
-5. **`data.py` and the pipeline disagree about the data format.** `data.py` expects a manifest plus per-clip files of varying length. The pipeline actually produces clips already padded to the longest clip overall (`MAX_LEN`), in `{split}.npz`, together with `lengths`. Simplest fix: the Dataset loads **`{split}.npz`** (not `*_standardized.npz`, which is no longer produced; old copies on disk are stale), takes `X[i, :lengths[i]]` and reshapes it to `(T, 75, 4)`. Read the feature width from `split_config.json`'s `feature_dim`. That plain reshape gives the same result as `to_nodes`, because the blocks are stored in node order with 4 channels per landmark. `collate_fn` then pads again, to the longest clip in each batch.
+5. **Resolved: `data.py` reads the pipeline's real format.** It reads `{split}.npz` (never `*_standardized.npz`), trims each clip to `lengths[i]`, and re-pads per batch. The feature width comes from `feature_dim`. **Proposed, not done:** §6 should also save the clip ids (and so the signer ids) in each `{split}.npz`. Today they are matched from `splits.csv` by row order; the match is verified, but storing them would remove the dependency on the two files coming from the same run.
 6. **The README is out of date.** It says Python 3.11+ while `pyproject.toml` requires ≥3.12, and its project-structure section is stale. `requirements.txt` may not match `pyproject.toml`.
 
 ---
@@ -178,14 +189,16 @@ Padded frames are exactly 0 in all four channels. Trust is in [0, 1], with face 
 ## 3. Next steps, in order
 
 1. **Re-run the notebook from §2b**; §7 is retired, so the run is 3 → 4 → 5 → 6 → 8 → 9. Check that `split_dataset/*.npz` has `X.shape[-1] == 300`, that trust values are in [0, 1] for real frames, and that `split_config.json` has the right `feature_dim`.
-2. **Write `data.py`** to the existing docstring contract (see item 5). Add tests for:
-   - output shapes and dtypes;
-   - mask = first `lengths[i]` frames True;
-   - zeros at padded positions;
-   - no clip with zero real frames (`masked_max_pool` and the spatial cells raise if one appears);
-   - labels as `long`;
-   - **which file the Dataset opens**: assert it is `{split}.npz`, never `*_standardized.npz`. This is the guard that matters for the retired §7: switching on its flag only writes files nobody reads, while pointing a consumer at those files would bring the damage back.
-3. **Extend `Config`** with: spatial and temporal arm choice, the edge-group flags, `edge_importance`, `seed`, `weight_decay`, `device`, the data directory, optional gradient clipping and early-stopping patience. Keep the rule that modules never read `Config`.
+2. ~~Write `data.py`~~ **Done 2026-12-10** (see *Data loading* above). `tests/test_data.py` covers:
+   - the exact mask;
+   - padding that is zero in all four channels;
+   - the round trip: Dataset → collate → trim gives back the original frames;
+   - batch invariance through `STModel`;
+   - **which file the Dataset opens** (`{split}.npz`, with decoy `*_standardized.npz` files present);
+   - a smaller last batch;
+   - full forward passes;
+   - the guards.
+3. **Extend `Config`** with: spatial and temporal arm choice, the edge-group flags, `edge_importance`, `seed`, `weight_decay`, `device`, the dataset directory (passed to `SkeletonDataset`), the batch size (used only by the DataLoader), optional gradient clipping and early-stopping patience. Keep the rule that modules never read `Config`.
 4. **`main.py`**: seed everything → `build_edges(...)` → `build_adjacency(edges)` (pass the raw `A`; cells normalise it themselves) → `STModel(...)` → data loaders → `train` → `evaluate` on test. Log the parameter count for each configuration; computational cost is part of the thesis.
 5. **`train.py`**: AdamW, cross-entropy, a scheduler (cosine is a reasonable default), model selection by best validation accuracy or loss, a checkpoint of the best model, per-epoch logs (CSV or JSON). The loop should move `x`, `mask` and `y` to the device and call `model(x, mask)`.
 6. **`evaluate.py`**: average loss, top-1, top-5 and a confusion matrix, in `torch.no_grad()` and `model.eval()`. With 10 classes, top-5 says little; report it, but lead with top-1.
