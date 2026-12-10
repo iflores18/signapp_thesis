@@ -288,8 +288,8 @@ def test_extracted_frames_stack_to_four_channel_nodes(pipeline):
     assert nodes[..., 3].min() >= 0.0 and nodes[..., 3].max() <= 1.0
 
 
-def run_padding_and_standardisation(pipeline, tmp_path):
-    """Execute notebook sections 6 and 7 on a small synthetic split in tmp_path."""
+def run_padding(pipeline, tmp_path):
+    """Execute notebook section 6 on a small synthetic split in tmp_path."""
     import pandas as pd
 
     rng = np.random.default_rng(2)
@@ -319,14 +319,14 @@ def run_padding_and_standardisation(pipeline, tmp_path):
     ns = dict(pipeline, json=json, splits_df=pd.DataFrame(rows),
               DIR_SEQUENCES_NORM=seq_dir, DIR_DATASET=out_dir)
     exec(compile(notebook_cell("MAX_LEN = int("), "<nb-pad>", "exec"), ns)
-    exec(compile(notebook_cell("feature_stats.npz"), "<nb-standardise>", "exec"), ns)
     return out_dir
 
 
 def test_padded_positions_are_zero_in_all_channels(pipeline, tmp_path):
     """Section 6, the real padding producer: every padded frame is zero in all
-    four channels, trust included, and real frames keep trust in [0, 1]."""
-    out_dir = run_padding_and_standardisation(pipeline, tmp_path)
+    four channels, trust included, and real frames keep trust in [0, 1]. This
+    is the data the model reads: section 7 standardisation is retired."""
+    out_dir = run_padding(pipeline, tmp_path)
 
     for split in ("train", "val", "test"):
         data = np.load(out_dir / f"{split}.npz")
@@ -339,25 +339,6 @@ def test_padded_positions_are_zero_in_all_channels(pipeline, tmp_path):
             assert (data["lengths"] < data["X"].shape[1]).any(), (
                 "no clip in train is padded, so the check above was vacuous"
             )
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="Section 7 z-scores every column, the trust channel included, which "
-           "takes it out of [0, 1] and turns detected-block trust of 1.0 into 0.0. "
-           "Open design decision; see HANDOFF.md, item 2. Remove this marker once "
-           "section 7 leaves channel 3 alone.",
-)
-def test_standardisation_keeps_trust_in_unit_range(pipeline, tmp_path):
-    """What the model actually reads, if training uses *_standardized.npz."""
-    out_dir = run_padding_and_standardisation(pipeline, tmp_path)
-
-    raw = np.load(out_dir / "train.npz")
-    std = np.load(out_dir / "train_standardized.npz")
-    for x_raw, x_std, length in zip(raw["X"], std["X"], raw["lengths"]):
-        before = pipeline["to_nodes"](x_raw[:length])[..., 3]
-        after = pipeline["to_nodes"](x_std[:length])[..., 3]
-        np.testing.assert_array_equal(after, before)
 
 
 # --- the model at C_in = 4 -----------------------------------------------------

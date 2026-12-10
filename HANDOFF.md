@@ -1,6 +1,6 @@
 # signapp — status report and handoff
 
-Written against commit `89d26f2` (2026-10-17) and committed alongside the test-suite audit (2026-12-09). Suite: 148 passed, 1 expected failure (`uv run pytest -q`, ~40 s). The expected failure is `test_standardisation_keeps_trust_in_unit_range`, which documents item 2 below.
+Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Suite: 148 passed (`uv run pytest -q`, ~40 s). The expected-failure test that documented the §7 bug was deleted once §7 was retired.
 
 ## Project in one paragraph
 
@@ -40,9 +40,11 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
 | 4 | Stacks each clip's frame files into one `(T, FEATURE_DIM)` array per clip | `sequences/` |
 | 5 | Centres on the mid-shoulder point and divides by shoulder width. Applies to channels 0–2 only; trust is left untouched and undetected landmarks stay at 0 | `sequences_normalized/` |
 | 6 | Zero-pads every clip to `MAX_LEN` (derived from the data) and stores the true lengths | `{split}.npz` with `X`, `y`, `lengths` |
-| 7 | Per-feature z-score using train-split statistics, real frames only | `feature_stats.npz`, `{split}_standardized.npz` |
-| 8 | `to_nodes`: flat vector → `(…, 75, 4)` | |
-| 9 | NumPy skeleton adjacency plus a connectivity check (mirrors `models/graph.py`) | |
+| ~~7~~ | **Retired.** The per-feature z-score now sits inert in *Appendix A* at the end of the notebook, behind `RUN_RETIRED_STANDARDIZATION = False`. It is not a pipeline step. | none |
+| 8 | `to_nodes`: flat vector → `(…, 75, 4)`; reads `{split}.npz` from §6 | |
+| 9 | Report on the graph the model uses, imported from `models/graph.py`: edges per group, then degree, connectivity and fingertip-to-fingertip hops for bone-only (82 edges) and the default (118 edges). Saves nothing; the model builds its adjacency at runtime from `models/graph.py`. Until 2026-12-09 this cell kept its own bone-only copy of the graph; it was never loaded by the model | |
+
+**Run order:** 0 → (1 → 2a → 2b, only when re-extracting) → 3 → 4 → 5 → 6 → 8 → 9. Section numbers are kept as they were, so 7 is a deliberate gap. Verified on 2026-12-09 by running §2a–§9 and the appendix on a 30-clip subset: everything runs, and the appendix prints that it was skipped.
 
 ### Models: `models/`
 
@@ -67,7 +69,7 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
   - The forward pass takes `x: [N, T, V, C_in]` and `mask: [N, T]` (bool, True = real frame) and returns logits `[N, n_classes]`.
 - **`config.py`**: a `Config` dataclass with batch size 16, lr 1e-3, 100 epochs, `n_blocks` 2, `L_spatial` 1, `L_temporal` 1, `C_in` 4, `V` 75, `hidden` 64, `n_heads` 4, dropout 0.1, `n_classes` 10. **Modules never read `Config`**: only `main.py` should build objects from it.
 
-### Tests: `tests/`, 93 test functions
+### Tests: `tests/`, 103 test functions
 
 `test_shapes`, `test_masking`, `test_pos_encoding`, `test_depth`, `test_bilstm`, `test_spatial` (includes `test_graph_matches_pipeline` and `test_graph_is_connected`), `test_gat`, `test_trust_channel`. Some tests execute notebook cells to check that the notebook definitions agree with the `models/` code.
 
@@ -90,33 +92,100 @@ Every one of these raises `NotImplementedError`. As a result, nothing can train 
 ### Stale or inconsistent items, found while preparing this report
 
 1. **The processed data on disk is out of date. This blocks training.** Every file under `keypoints/`, `sequences*/` and `split_dataset/*.npz` is **237-wide**, the layout from before the trust channel. The code now expects 300 values per frame, `[N, 172, 300]`, which reshapes to `[*, 75, 4]`. The notebook has to be re-run from **§2b** onward; frames already exist, so §1 can be skipped. §2b runs MediaPipe on about 10.5k frames and is slow.
-2. **§7 standardisation clashes with the trust channel and with the zero-means-missing convention.** The z-score is applied to all 300 columns, so:
-   - trust leaves the [0, 1] range;
-   - undetected landmarks stored as exact zeros become `-mean/std`, so "missing" is no longer zero.
-
-   `test_trust_channel` only checks the data before §7. **The user has to choose** one of:
-   - (a) standardise only channels 0–2 of detected landmarks and leave trust and missing landmarks alone;
-   - (b) skip §7, since §5 already normalises scale;
-   - (c) keep §7 as it is, on purpose.
-
-   Make the choice before re-running the pipeline.
-3. **Two stale constants and a stale comment in the notebook.** `split_config.json` contains `"keypoint_dim": 291`, hard-coded in §3; it should come from `FEATURE_DIM`. The comment at the top of §8 still says visibility is dropped and that each node has 3 coordinates.
-4. **Stale text in `models/graph.py`.** The module docstring still says "No shortcut edges are added", and it refers to a `test_graph.py` that doesn't exist. The check it describes is `tests/test_spatial.py::test_graph_matches_pipeline`.
-5. **`data.py` and the pipeline disagree about the data format.** `data.py` expects a manifest plus per-clip files of varying length. The pipeline actually produces clips already padded to the longest clip overall (`MAX_LEN`), in `{split}.npz`, together with `lengths`. Simplest fix: the Dataset loads `{split}[_standardized].npz`, takes `X[i, :lengths[i]]` and reshapes it to `(T, 75, 4)`. That plain reshape gives the same result as `to_nodes`, because the blocks are stored in node order with 4 channels per landmark. `collate_fn` then pads again, to the longest clip in each batch.
+2. **Resolved: §7 standardisation is retired.** It scrambled the trust channel and the zero-means-missing convention. See **Decision: §7 standardisation is retired**, below.
+3. **Fixed: `keypoint_dim` and the §8 comment.** §3 now writes `"keypoint_dim": FEATURE_DIM` (= 300) instead of the literal 291, and the §4 comment says `(n_frames, FEATURE_DIM)`. 291 was the feature size of the notebook's first version (`8341435`: 33 pose × 4 + 11 face × 3 + 2 × 21 × 3); nothing has ever read it. **Consumers should read `feature_dim`** (written by §6), not `keypoint_dim`. The `split_config.json` on disk still says 291, because it describes the stale 237-value data; it is rewritten correctly on the next pipeline run. The stale comment at the top of §8 (which said visibility was dropped) is fixed. It was only a comment: `to_nodes` keeps all four channels, which `test_to_nodes_keeps_four_channels` checks.
+4. **Fixed: stale text in `models/graph.py`.** The docstring now says 300 values and lists the four shortcut groups, and the comment about MediaPipe edges points to `tests/test_spatial.py::test_pose_edges_match_mediapipe`.
+5. **`data.py` and the pipeline disagree about the data format.** `data.py` expects a manifest plus per-clip files of varying length. The pipeline actually produces clips already padded to the longest clip overall (`MAX_LEN`), in `{split}.npz`, together with `lengths`. Simplest fix: the Dataset loads **`{split}.npz`** (not `*_standardized.npz`, which is no longer produced; old copies on disk are stale), takes `X[i, :lengths[i]]` and reshapes it to `(T, 75, 4)`. Read the feature width from `split_config.json`'s `feature_dim`. That plain reshape gives the same result as `to_nodes`, because the blocks are stored in node order with 4 channels per landmark. `collate_fn` then pads again, to the longest clip in each batch.
 6. **The README is out of date.** It says Python 3.11+ while `pyproject.toml` requires ≥3.12, and its project-structure section is stale. `requirements.txt` may not match `pyproject.toml`.
+
+---
+
+## Decision: §7 standardisation is retired
+
+**Decided 2026-12-09 by the user.** Reversible: the code is kept, inert, in *Appendix A* of the notebook. This is a methodology choice the thesis has to defend, so the evidence is recorded here.
+
+**Summary.** §5 already does the normalisation that matters. §7 damaged four things and fixed nothing that was broken. If training turns out unstable, the variant to try is **one mean and std per channel (3 values), computed over detected landmarks only, with trust left alone**. That is not implemented, and it hasn't been decided.
+
+### What §7 did
+
+Per-feature z-score: a separate mean μ and standard deviation σ for each of the 300 columns (one per landmark per channel), computed over real training frames only, then `X = where(real_frame, (X − μ) / σ, 0)` applied to every split. There was no epsilon; the only guard was `σ == 0 → 1`. The trust channel was included. Training-only statistics meant there was **no leakage**.
+
+### How the numbers were measured
+
+The data on disk is still the 237-value layout, so the 300-value layout was rebuilt from the raw `sequences/` files. That rebuild is exact, because face and hand trust is a whole-block detected flag. The notebook's own §5–§7 code was then run on it: all 100 clips, 10,459 frames, of which 7,347 are training frames.
+
+### After §5 (what the model now receives)
+
+Detected landmarks only:
+
+| Channel | Mean | Std | Min | Max |
+|---|---|---|---|---|
+| x | −0.05 | 0.46 | −1.80 | +1.60 |
+| y | −0.13 | 0.95 | −2.00 | +3.23 |
+| z | −0.52 | 1.11 | −6.74 | +0.92 |
+
+Per block, mean ± std (detection rate):
+
+| Block | Detected | x | y | z |
+|---|---|---|---|---|
+| Pose | 100% | −0.04 ± 0.63 | +0.86 ± 0.91 | **−2.39 ± 1.38** |
+| Face | 99.9% | −0.03 ± 0.10 | −1.12 ± 0.27 | −0.01 ± 0.04 |
+| Left hand | 71.9% | +0.26 ± 0.37 | +0.16 ± 0.53 | −0.10 ± 0.07 |
+| Right hand | 61.0% | −0.47 ± 0.39 | +0.23 ± 0.53 | −0.11 ± 0.08 |
+
+x and y are already on a sensible scale, in units of shoulder widths. The one outlier is **pose z**: MediaPipe measures it from the hip midpoint, and the hips are out of frame. It is an open question, separate from this decision. The model also re-normalises with a LayerNorm at every seam.
+
+### The four problems §7 caused
+
+**1. The trust channel was scrambled.** Actual values after §7:
+
+| Block | Detected (1.0) became | Not detected (0.0) became |
+|---|---|---|
+| Face | **+0.026** | **−38.32** |
+| Left hand | +0.625 | −1.601 |
+| Right hand | +0.800 | −1.251 |
+| Pose (continuous visibility) | range [0.01, 1.00] became [−27.9, +0.91] | |
+
+A detected face read as about 0, i.e. "absent", and "detected" meant a different number for each hand.
+
+**2. "Missing = 0" was lost for coordinates.** Undetected landmarks, stored as exactly 0, became non-zero: left hand −1.09 to +1.29, right hand −0.85 to +1.03, face up to +17.9. These placeholder zeros (28% of left-hand and 39% of right-hand node-frames) were also included when μ and σ were computed, biasing the hand statistics.
+
+**3. The `σ == 0` guard missed near-zero σ.** MediaPipe gives hand z relative to the wrist, so the wrist's own z is about 0 in every frame: σ = 5.7e-7, with raw values under 2.3e-6. §7 scaled that floating-point noise up to unit variance (range about ±4.5).
+
+**4. Joints stopped being comparable to each other.** Per-landmark statistics re-centre every joint on its own mean. §5 pins the shoulders at about ±0.5 (σ = 0.0035); after §7 they became noise spread over ±7.1. More generally, "the hand is near the face" became "the hand is this far from its own average". The graph layers and the `hand_to_face` / `wrist_to_shoulder` shortcut edges exist to compare joints in one shared coordinate frame, and §7 removed that frame.
+
+### Checks done before retiring it
+
+- Padding is exactly 0 in all four channels with or without §7.
+- `STModel` ignores padding: filling padded frames with noise ×40 changes the logits by exactly 0.0 in all four configurations.
+- So retiring §7 changes the values in real frames only. It doesn't change any padding behaviour.
+
+### The data `data.py` must read
+
+`{split}.npz` from §6: `X [clips, MAX_LEN, 300]`, `y`, `lengths`. On a 16-clip batch of the §6 output, the model receives, over real frames:
+
+| Channel | Mean | Std | Min | Max |
+|---|---|---|---|---|
+| x | −0.007 | 0.422 | −1.617 | +1.489 |
+| y | −0.108 | 0.860 | −1.998 | +2.965 |
+| z | −0.431 | 1.041 | −6.386 | +0.629 |
+| trust | +0.793 | 0.395 | 0.000 | 1.000 |
+
+Padded frames are exactly 0 in all four channels. Trust is in [0, 1], with face and hand trust exactly in {0, 1}, and missing hand landmarks are exactly 0.
 
 ---
 
 ## 3. Next steps, in order
 
-1. **Settle the standardisation question (item 2 above) with the user**, fix §3 and §8 (item 3), then **re-run the notebook from §2b**. Check that `split_dataset/*.npz` has `X.shape[-1] == 300`, that trust values are in [0, 1] for real frames, and that `split_config.json` has the right `feature_dim`.
+1. **Re-run the notebook from §2b**; §7 is retired, so the run is 3 → 4 → 5 → 6 → 8 → 9. Check that `split_dataset/*.npz` has `X.shape[-1] == 300`, that trust values are in [0, 1] for real frames, and that `split_config.json` has the right `feature_dim`.
 2. **Write `data.py`** to the existing docstring contract (see item 5). Add tests for:
    - output shapes and dtypes;
    - mask = first `lengths[i]` frames True;
    - zeros at padded positions;
    - no clip with zero real frames (`masked_max_pool` and the spatial cells raise if one appears);
-   - labels as `long`.
-3. **Extend `Config`** with: spatial and temporal arm choice, the edge-group flags, `edge_importance`, `seed`, `weight_decay`, `device`, the data directory and which `.npz` variant to load, optional gradient clipping and early-stopping patience. Keep the rule that modules never read `Config`.
+   - labels as `long`;
+   - **which file the Dataset opens**: assert it is `{split}.npz`, never `*_standardized.npz`. This is the guard that matters for the retired §7: switching on its flag only writes files nobody reads, while pointing a consumer at those files would bring the damage back.
+3. **Extend `Config`** with: spatial and temporal arm choice, the edge-group flags, `edge_importance`, `seed`, `weight_decay`, `device`, the data directory, optional gradient clipping and early-stopping patience. Keep the rule that modules never read `Config`.
 4. **`main.py`**: seed everything → `build_edges(...)` → `build_adjacency(edges)` (pass the raw `A`; cells normalise it themselves) → `STModel(...)` → data loaders → `train` → `evaluate` on test. Log the parameter count for each configuration; computational cost is part of the thesis.
 5. **`train.py`**: AdamW, cross-entropy, a scheduler (cosine is a reasonable default), model selection by best validation accuracy or loss, a checkpoint of the best model, per-epoch logs (CSV or JSON). The loop should move `x`, `mask` and `y` to the device and call `model(x, mask)`.
 6. **`evaluate.py`**: average loss, top-1, top-5 and a confusion matrix, in `torch.no_grad()` and `model.eval()`. With 10 classes, top-5 says little; report it, but lead with top-1.
@@ -129,6 +198,6 @@ Every one of these raises `NotImplementedError`. As a result, nothing can train 
 
    Also record cost: parameter count, FLOPs or multiply-accumulates, inference latency.
 9. **Statistical caution.** The test split has 15 clips, so one clip is worth 6.7 accuracy points. Use several seeds, consider repeated stratified splits or k-fold, and report mean ± std. All data comes from one signer, so results say nothing about other signers. State this as a limitation.
-10. Housekeeping: fix the docstring in `graph.py` and the README.
+10. Housekeeping: update the README.
 
 Commit style used so far: `feat: …` subject lines, one feature per commit, tests in the same commit.

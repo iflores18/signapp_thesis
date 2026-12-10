@@ -16,8 +16,9 @@ C_IN, HIDDEN, V, HEADS, N_CLASSES = 4, 16, 6, 4, 5        # C_IN: x, y, z, trust
 
 
 class DummySpatial(nn.Module):
-    """Minimal stand-in with the real spatial signature -- GCN and GAT are still
-    stubs, but the block wiring they plug into is testable without them."""
+    """Minimal stand-in with the real spatial signature. It keeps the tests of
+    block wiring independent of graph arithmetic; the real GCN and GAT are run
+    inside STModel further down this file."""
 
     def __init__(self, in_channels, out_channels, A, num_layers=1, dropout=0.1):
         super().__init__()

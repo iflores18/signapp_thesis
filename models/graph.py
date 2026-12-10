@@ -6,18 +6,23 @@ the two arms disagreed about the topology, the comparison would measure that
 instead of the aggregation rule -- and because the edge set itself is a planned
 ablation (bone-only against bone plus semantic shortcuts).
 
-Node layout, matching the 237-value feature vector produced by the data
-pipeline:
+Node layout, matching the 300-value feature vector produced by the data
+pipeline (75 nodes x 4 channels: x, y, z, trust):
 
     pose        0 - 11   MediaPipe pose landmarks 11-22
     face       12 - 32   21 of the 468 face-mesh points
     left hand  33 - 53   MediaPipe hand landmarks 0-20
     right hand 54 - 74   MediaPipe hand landmarks 0-20
 
-Every edge below is anatomical. No shortcut edges are added to shorten paths
-between parts that are not physically attached; that is the other arm of the
-topology ablation, and it belongs in a separate edge set rather than mixed in
-here.
+Two kinds of edge, kept in separate named groups (see `edge_groups`):
+
+    bone                   anatomical edges, always on
+    intra_hand_fingertips  \\
+    inter_hand              |  four semantic shortcut groups that shorten paths
+    hand_to_face            |  between parts that are not physically attached;
+    wrist_to_shoulder      /   each toggles independently for the ablation
+
+`build_edges()` turns all four shortcut groups on by default.
 """
 
 from typing import List, Tuple
@@ -50,8 +55,9 @@ RIGHT_HAND_OFFSET = LEFT_HAND_OFFSET + N_HAND
 
 # mediapipe.solutions.pose.POSE_CONNECTIONS restricted to landmarks 11-22 and
 # re-indexed to 0-11. Hardcoded rather than imported so that building a model
-# does not pull in MediaPipe and its TF Lite runtime; test_graph.py checks this
-# list against the library when it is importable.
+# does not pull in MediaPipe and its TF Lite runtime;
+# tests/test_spatial.py::test_pose_edges_match_mediapipe checks this list
+# against the library when it is importable.
 POSE_EDGES: List[Tuple[int, int]] = [
     (0, 1),           # shoulder - shoulder
     (0, 2), (2, 4),   # left: shoulder - elbow - wrist
