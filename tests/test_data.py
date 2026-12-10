@@ -6,7 +6,6 @@ section 6 executed from the notebook. So these tests check that data.py reads
 what the pipeline actually writes, not what it is assumed to write.
 """
 
-import csv
 import inspect
 import json
 
@@ -82,11 +81,24 @@ def test_exposes_clip_and_signer_ids(written):
     expected = {split: sorted((c for c, s, _ in DEFAULT_SPEC if s == split),
                               key=lambda c: (c.split("/")[1], c))
                 for split in SPLITS}
+    (out_dir / "splits.csv").unlink()                     # ids come from the npz alone
     for split in SPLITS:
         ds = SkeletonDataset(out_dir, split)
         assert ds.clips == expected[split]
         assert ds.signers == [c.split("/")[0] for c in expected[split]]
     assert set(SkeletonDataset(out_dir, "train").signers) == {"P_01", "P_02"}
+
+
+def test_section_6_stores_clip_ids_row_for_row(written):
+    """Section 6 writes `clips` as a plain unicode array (loadable without
+    allow_pickle), one per row, in the same order as X, y and lengths."""
+    out_dir, sequences = written
+    for split in SPLITS:
+        with np.load(out_dir / f"{split}.npz") as raw:   # allow_pickle defaults to False
+            clips = raw["clips"]
+            assert clips.dtype.kind == "U" and clips.shape == raw["y"].shape
+            for clip, length in zip(clips, raw["lengths"]):
+                assert length == len(sequences[str(clip)])
 
 
 # --- Task 5.1-5.2: collate_fn ----------------------------------------------------
@@ -260,20 +272,28 @@ def test_feature_width_comes_from_split_config(written):
         SkeletonDataset(out_dir, "train")
 
 
-def test_rejects_a_manifest_that_does_not_line_up(written):
-    """Signer ids come from splits.csv by row order; a reordered manifest must
-    fail rather than attach signers to the wrong clips."""
+def test_rejects_an_npz_without_clip_ids(written):
+    """A file from before section 6 stored clip ids must be regenerated, not
+    read with the ids guessed."""
     out_dir, _ = written
-    path = out_dir / "splits.csv"
-    with open(path, newline="", encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
-    train = [i for i, r in enumerate(rows) if r["split"] == "train"]
-    rows[train[0]], rows[train[1]] = rows[train[1]], rows[train[0]]
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
-        writer.writeheader()
-        writer.writerows(rows)
-    with pytest.raises(ValueError, match="does not line up"):
+    with np.load(out_dir / "train.npz") as raw:
+        data = {k: raw[k] for k in raw.files if k != "clips"}
+    np.savez(out_dir / "train.npz", **data)
+    with pytest.raises(ValueError, match="re-run section 6"):
+        SkeletonDataset(out_dir, "train")
+
+
+def test_rejects_clip_ids_out_of_step_with_labels(written):
+    """Clip ids that do not match their rows would attach signers to the wrong
+    clips; the label folder in each path catches it."""
+    out_dir, _ = written
+    with np.load(out_dir / "train.npz") as raw:
+        data = dict(raw)
+    labels = [c.split("/")[1] for c in data["clips"]]
+    i, j = 0, labels.index(next(l for l in labels if l != labels[0]))
+    data["clips"][[i, j]] = data["clips"][[j, i]]
+    np.savez(out_dir / "train.npz", **data)
+    with pytest.raises(ValueError, match="does not match its label"):
         SkeletonDataset(out_dir, "train")
 
 

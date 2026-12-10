@@ -1,6 +1,6 @@
 # signapp — status report and handoff
 
-Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py` was built. Suite: 172 passed (`uv run pytest -q`, ~50 s).
+Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py` was built. Suite: 174 passed (`uv run pytest -q`, ~45 s).
 
 ## Project in one paragraph
 
@@ -39,7 +39,7 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
 | 3 | Stratified clip-level split | `split_dataset/splits.csv`, `split_config.json` |
 | 4 | Stacks each clip's frame files into one `(T, FEATURE_DIM)` array per clip | `sequences/` |
 | 5 | Centres on the mid-shoulder point and divides by shoulder width. Applies to channels 0–2 only; trust is left untouched and undetected landmarks stay at 0 | `sequences_normalized/` |
-| 6 | Zero-pads every clip to `MAX_LEN` (derived from the data) and stores the true lengths | `{split}.npz` with `X`, `y`, `lengths` |
+| 6 | Zero-pads every clip to `MAX_LEN` (derived from the data) and stores the true lengths and the clip ids | `{split}.npz` with `X`, `y`, `lengths`, `clips` |
 | ~~7~~ | **Retired.** The per-feature z-score now sits inert in *Appendix A* at the end of the notebook, behind `RUN_RETIRED_STANDARDIZATION = False`. It is not a pipeline step. | none |
 | 8 | `to_nodes`: flat vector → `(…, 75, 4)`, imported from `layout.py` (shared with `data.py`); asserts §2a's layout equals `layout.py`'s. Reads `{split}.npz` from §6 | |
 | 9 | Report on the graph the model uses, imported from `models/graph.py`: edges per group, then degree, connectivity and fingertip-to-fingertip hops for bone-only (82 edges) and the default (118 edges). Saves nothing; the model builds its adjacency at runtime from `models/graph.py`. Until 2026-12-09 this cell kept its own bone-only copy of the graph; it was never loaded by the model | |
@@ -50,10 +50,10 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
 
 - **`layout.py`**: the single definition of the flat-vector layout. It holds `N_CHANNELS` = 4, `FEATURE_DIM` = 300, the four block column slices, and `to_nodes` (one reshape of the last axis). Node counts come from `models/graph.py`. The notebook's §8 imports `to_nodes` from here.
 - **`data.py`**:
-  - `SkeletonDataset(dataset_dir, split)` reads `{split}.npz`, `split_config.json` and `splits.csv` from `dataset_dir`.
+  - `SkeletonDataset(dataset_dir, split)` reads `{split}.npz` and `split_config.json` from `dataset_dir`.
   - `ds[i]` returns `(clip, label)`: `clip` is a float32 tensor `[T_i, 75, C]`, already trimmed to its real length; `label` is an int. C comes from `feature_dim`.
   - It also exposes `clips`, `signers` (first component of the clip path, e.g. `P_09`), `lengths`, `labels`, `label_names` and `path`.
-  - Signer ids come from `splits.csv`, matched to the npz rows by order. That match is checked row by row (clip count, `n_frames` vs `lengths`, label vs `y`), and the Dataset raises if it fails.
+  - Clip ids come from the `clips` array that §6 stores in each `{split}.npz`, row for row; signer ids are the first component of each path. The Dataset checks every path's label folder against `y`, and rejects an `.npz` without `clips` with "re-run section 6".
   - It also raises on: a clip of length 0, a `feature_dim` that isn't a multiple of 75, an `X` width that disagrees with `feature_dim`, labels out of range, and an unknown split name.
 - **`collate_fn(batch)`** returns `x [N, T, V, C]`, zero-padded to the longest clip **in that batch**; `mask [N, T]` bool, built from the lengths and never inferred from values; and `label [N]` long. It raises on an empty clip or mismatched shapes. Nothing here takes `batch_size`.
 - **Checked on real data** (2026-12-10): a 30-clip subset rebuilt in the 300-value layout, run through the notebook's §3–§9, then Dataset → DataLoader (batch size 8) → `STModel`. Batches padded to their own longest clip (172, 115, 112), every padded value was 0, trust stayed in [0, 1], and all four configurations ran forward with finite output.
@@ -82,7 +82,7 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
   - The forward pass takes `x: [N, T, V, C_in]` and `mask: [N, T]` (bool, True = real frame) and returns logits `[N, n_classes]`.
 - **`config.py`**: a `Config` dataclass with batch size 16, lr 1e-3, 100 epochs, `n_blocks` 2, `L_spatial` 1, `L_temporal` 1, `C_in` 4, `V` 75, `hidden` 64, `n_heads` 4, dropout 0.1, `n_classes` 10. **Modules never read `Config`**: only `main.py` should build objects from it.
 
-### Tests: `tests/`, 120 test functions (172 collected with parametrisation)
+### Tests: `tests/`, 122 test functions (174 collected with parametrisation)
 
 `test_shapes`, `test_masking`, `test_pos_encoding`, `test_depth`, `test_bilstm`, `test_spatial` (includes `test_graph_matches_pipeline` and `test_graph_is_connected`), `test_gat`, `test_trust_channel`. Some tests execute notebook cells to check that the notebook definitions agree with the `models/` code.
 
@@ -106,7 +106,7 @@ Every one of these raises `NotImplementedError`. The data path (`data.py`) is do
 2. **Resolved: §7 standardisation is retired.** It scrambled the trust channel and the zero-means-missing convention. See **Decision: §7 standardisation is retired**, below.
 3. **Fixed: `keypoint_dim` and the §8 comment.** §3 now writes `"keypoint_dim": FEATURE_DIM` (= 300) instead of the literal 291, and the §4 comment says `(n_frames, FEATURE_DIM)`. 291 was the feature size of the notebook's first version (`8341435`: 33 pose × 4 + 11 face × 3 + 2 × 21 × 3); nothing has ever read it. **Consumers should read `feature_dim`** (written by §6), not `keypoint_dim`. The `split_config.json` on disk still says 291, because it describes the stale 237-value data; it is rewritten correctly on the next pipeline run. The stale comment at the top of §8 (which said visibility was dropped) is fixed. It was only a comment: `to_nodes` keeps all four channels, which `test_to_nodes_keeps_four_channels` checks.
 4. **Fixed: stale text in `models/graph.py`.** The docstring now says 300 values and lists the four shortcut groups, and the comment about MediaPipe edges points to `tests/test_spatial.py::test_pose_edges_match_mediapipe`.
-5. **Resolved: `data.py` reads the pipeline's real format.** It reads `{split}.npz` (never `*_standardized.npz`), trims each clip to `lengths[i]`, and re-pads per batch. The feature width comes from `feature_dim`. **Proposed, not done:** §6 should also save the clip ids (and so the signer ids) in each `{split}.npz`. Today they are matched from `splits.csv` by row order; the match is verified, but storing them would remove the dependency on the two files coming from the same run.
+5. **Resolved: `data.py` reads the pipeline's real format.** It reads `{split}.npz` (never `*_standardized.npz`), trims each clip to `lengths[i]`, and re-pads per batch. The feature width comes from `feature_dim`. Since 2026-12-10, §6 also stores the clip ids (`clips`), so ids no longer depend on `splits.csv` and the `.npz` coming from the same run. They arrive with the next pipeline run; the current `.npz` files on disk lack them and are stale anyway.
 6. **The README is out of date.** It says Python 3.11+ while `pyproject.toml` requires ≥3.12, and its project-structure section is stale. `requirements.txt` may not match `pyproject.toml`.
 
 ---

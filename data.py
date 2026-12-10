@@ -13,6 +13,7 @@ lengths stored alongside:
     X        [n_clips, MAX_LEN, feature_dim] float32
     y        [n_clips]                       int64
     lengths  [n_clips]                       int64
+    clips    [n_clips]                       str, e.g. "P_09/a_veces/a_veces09_10"
 
 That global padding is a storage format only. `SkeletonDataset` trims each clip
 back to its real length, and `collate_fn` re-pads to the longest clip in the
@@ -22,18 +23,17 @@ The Dataset reads `{split}.npz` and nothing else of the arrays: the retired
 section 7 standardisation wrote `{split}_standardized.npz`, which is not read
 (see HANDOFF.md, "Decision: §7 standardisation is retired").
 
-Signer ids
-----------
-`{split}.npz` carries no clip or signer ids. They come from `splits.csv`
-(section 3), whose clip paths begin with the signer ("P_09/a_veces/..."). The
-npz rows follow that file's order, filtered by split; this is checked row by
-row against `lengths` and `y` rather than assumed.
+Clip and signer ids
+-------------------
+Section 6 stores each row's clip path in `clips`. Paths are
+signer/label/clip, as section 3 builds them from the keypoints folder, so the
+signer is the first component and the label folder the second-to-last. The
+Dataset checks that label folder against `y` for every clip.
 
 Batch size is not an argument of anything here: it is a runtime choice that
 belongs to the DataLoader.
 """
 
-import csv
 import json
 from pathlib import Path
 from typing import List, Tuple
@@ -55,7 +55,7 @@ class SkeletonDataset(Dataset):
     `feature_dim` in `split_config.json`.
 
     Attributes, one entry per clip, in index order:
-        clips    clip path from splits.csv, e.g. "P_09/a_veces/a_veces09_10"
+        clips    clip path stored by section 6, e.g. "P_09/a_veces/a_veces09_10"
         signers  signer id, the first component of the clip path, e.g. "P_09"
         lengths  real number of frames
         labels   class index
@@ -80,18 +80,22 @@ class SkeletonDataset(Dataset):
         self.n_channels = feature_dim // N_NODES
 
         with np.load(self.path) as data:
-            missing = {"X", "y", "lengths"} - set(data.files)
+            missing = {"X", "y", "lengths", "clips"} - set(data.files)
             if missing:
-                raise ValueError(f"{self.path.name} lacks arrays {sorted(missing)}")
-            X, y, lengths = data["X"], data["y"], data["lengths"]
+                raise ValueError(
+                    f"{self.path.name} lacks arrays {sorted(missing)}; re-run section 6"
+                )
+            X, y, lengths, clips = data["X"], data["y"], data["lengths"], data["clips"]
 
         if X.ndim != 3 or X.shape[-1] != feature_dim:
             raise ValueError(
                 f"{self.path.name}: expected X of shape [clips, frames, {feature_dim}] "
                 f"(feature_dim from split_config.json), got {X.shape}"
             )
-        if not (len(X) == len(y) == len(lengths)):
-            raise ValueError(f"{self.path.name}: X, y and lengths disagree on the clip count")
+        if not (len(X) == len(y) == len(lengths) == len(clips)):
+            raise ValueError(
+                f"{self.path.name}: X, y, lengths and clips disagree on the clip count"
+            )
         # A clip with no real frames would reach the model as an all-padding row,
         # which every cell rejects. Fail here, where the cause is visible.
         if len(lengths) and lengths.min() < 1:
@@ -108,25 +112,18 @@ class SkeletonDataset(Dataset):
         self._X = X.astype(np.float32, copy=False)
         self.lengths = lengths.astype(np.int64)
         self.labels = y.astype(np.int64)
-        self.clips = self._clip_ids(dataset_dir / "splits.csv")
-        self.signers = [clip.split("/")[0] for clip in self.clips]
+        self.clips: List[str] = [str(c) for c in clips]
 
-    def _clip_ids(self, manifest: Path) -> List[str]:
-        """Clip paths for this split, in npz row order, verified against it."""
-        with open(manifest, newline="", encoding="utf-8") as f:
-            rows = [r for r in csv.DictReader(f) if r["split"] == self.split]
-        label_index = {name: i for i, name in enumerate(self.label_names)}
-        aligned = len(rows) == len(self.labels) and all(
-            int(r["n_frames"]) == length and label_index.get(r["label"]) == label
-            for r, length, label in zip(rows, self.lengths, self.labels)
-        )
-        if not aligned:
-            raise ValueError(
-                f"splits.csv does not line up with {self.path.name} row by row "
-                f"(clip count, n_frames vs lengths, or label vs y). Both must come "
-                f"from the same pipeline run."
-            )
-        return [r["clip"] for r in rows]
+        # Paths are signer/label/clip. The label folder must name the stored
+        # label: a mismatch means clips and y were written out of step.
+        for clip, label in zip(self.clips, self.labels):
+            parts = clip.split("/")
+            if len(parts) < 3 or parts[-2] != self.label_names[label]:
+                raise ValueError(
+                    f"{self.path.name}: clip {clip!r} does not match its label "
+                    f"{self.label_names[label]!r} (expected signer/label/clip)"
+                )
+        self.signers: List[str] = [clip.split("/")[0] for clip in self.clips]
 
     def __len__(self) -> int:
         return len(self.labels)
