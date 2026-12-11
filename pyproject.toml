@@ -3,14 +3,17 @@ name = "signapp"
 version = "0.1.0"
 description = "Add your description here"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12,<3.13"  # mediapipe 0.10.21 ships wheels up to CPython 3.12
 dependencies = [
     "ipykernel>=7.3.0",
-    "mediapipe==0.10.14",
-    "opencv-python>=5.0.0.93",
+    "mediapipe==0.10.21",
+    # opencv-contrib-python, not opencv-python: mediapipe already requires it, and
+    # both packages ship the same cv2 module. numpy<2 (mediapipe 0.10.21) keeps it at 4.x.
+    "opencv-contrib-python>=4.11",
     "pandas>=3.0.5",
     "pytest>=9.1.1",
     "torch>=2.14.0",
+    "wandb==0.20.1",
 ]
 
 [dependency-groups]

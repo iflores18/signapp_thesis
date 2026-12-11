@@ -1,6 +1,6 @@
 # signapp — status report and handoff
 
-Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py`, then `train.py` / `evaluate.py` were built. Suite: 220 passed (`uv run pytest -q`, ~30 s), **given wandb 0.20.1 installed locally**; see *Dependency blocker* below.
+Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py`, then `train.py` / `evaluate.py` were built. Suite: 220 passed (`uv run pytest -q`, ~30 s); dependencies are pinned and locked (mediapipe 0.10.21, wandb 0.20.1; see *Dependencies* below).
 
 ## Project in one paragraph
 
@@ -113,18 +113,29 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
 
   The Transformer arm has about 3× the BiLSTM arm's temporal parameters at the same width. That is a capacity difference between arms, not a hyperparameter, but the comparison has to acknowledge it.
 
-### Dependency blocker (open, needs a decision)
+### Dependencies: mediapipe 0.10.21 (decided 2026-12-10)
 
-wandb is **not** in `pyproject.toml` / `uv.lock`, for two reasons:
+**One environment, one lockfile.** The pins in `pyproject.toml`:
 
-1. **The lock cannot be re-resolved.** PyPI no longer lists `mediapipe 0.10.14` (only 0.10.15 and 0.10.18 remain); its wheel files still download, so `uv sync` from the existing lock works. Adding any dependency forces a re-resolve, and that fails.
-2. **Current wandb conflicts with mediapipe.** mediapipe 0.10.14 needs `protobuf <5`, and wandb ≥ 0.21 needs `protobuf ≥5`. wandb 0.20.1 is the newest release that works with protobuf 4.25.9.
+| Package | Pin | Why |
+|---|---|---|
+| mediapipe | `==0.10.21` | The extraction must use legacy `mp.solutions.holistic`. That API exists up to 0.10.21 and was removed in 0.10.30, where only the Tasks API remains. 0.10.14, the previous pin, was removed from PyPI, so its lock could not be re-resolved. |
+| wandb | `==0.20.1` | The newest wandb that accepts `protobuf <5`, which every mediapipe with `mp.solutions` requires. It does everything needed: runs, config, metrics, grouping. |
+| opencv-contrib-python | `>=4.11` (resolves to 4.11.0.86) | Replaces the direct `opencv-python>=5.0.0.93` pin. opencv 5 needs numpy ≥ 2, which conflicts with mediapipe's `numpy<2`; mediapipe already requires `opencv-contrib-python`; and the two packages ship the same `cv2` module, both of which had been installed. |
+| Python | `>=3.12,<3.13` | mediapipe 0.10.21 ships wheels up to CPython 3.12. `.python-version` was already 3.12. |
 
-For now, wandb 0.20.1 is installed in `.venv` with `uv pip install`, outside the lock. A fresh `uv sync` will not have it, and `test_wandb_logger_end_to_end_in_disabled_mode` will then fail, deliberately rather than silently. Options:
-- (a) upgrade mediapipe, which changes the extractor right before re-extraction;
-- (b) pin mediapipe to its direct wheel URL (Windows / CPython 3.12 only);
-- (c) separate environments for extraction (mediapipe) and training (wandb, current protobuf), via uv dependency groups declared as conflicting;
-- (d) accept wandb 0.20.1 once the lock can be re-resolved.
+Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. torch 2.14.0, pandas 3.0.5 and torch-geometric 2.8.0.post1 are unchanged.
+
+**Verified before committing:**
+- **Test suite:** 220 tests pass on the new environment, with nothing skipped and no warnings.
+- **Real-data path:** the 30-clip real subset through notebook §3–§9, then Dataset → DataLoader → `STModel` in all four configurations, gives output identical to before, including `.npy` files written by numpy 2.5 and read by 1.26.
+- **§2a findings:** `scripts/probe_mediapipe.py` ran Holistic exactly as §2b does, on 200 real frames (25 clips × 8), under 0.10.14 and then 0.10.21. Summaries are in `scripts/probe_results/`.
+  - **Every finding is unchanged:** `presence` is never populated; `visibility` is populated for pose only; face and hands are whole blocks or `None`; landmark counts are 33 / 468 / 21 / 21, with the same indices.
+  - **Pose and face are bit-identical**, visibility included. That also shows the new opencv decodes the JPEG frames to the same pixels.
+  - **Hands differ slightly,** from mediapipe's hand model: mean |Δ| 1e-5, max 5.7e-3 in normalised coordinates (left), max 1.3e-4 (right). Detection is identical: the same 128 left-hand and 103 right-hand frames.
+- **Re-run the probe** (`probe` and then `compare`) whenever the mediapipe version changes.
+
+**When training moves to a Linux GPU machine:** split the dependencies into two uv groups declared as conflicting, one for extraction (mediapipe, protobuf < 5) and one for training (torch, wandb with current protobuf). There, mediapipe is dead weight and the protobuf cap pointless. Not needed while everything runs on one machine.
 
 ### Models: `models/`
 
@@ -282,7 +293,7 @@ Padded frames are exactly 0 in all four channels. Trust is in [0, 1], with face 
    - a smaller last batch;
    - full forward passes;
    - the guards.
-3. ~~Extend `Config`, `main.py`, `train.py`, `evaluate.py`~~ **Done 2026-12-10** (see *Training and evaluation* above). Still to decide: the *Dependency blocker* above.
+3. ~~Extend `Config`, `main.py`, `train.py`, `evaluate.py`~~ **Done 2026-12-10** (see *Training and evaluation* above).
 4. **Sanity checks before any real runs.** Overfit one batch to about 100% accuracy for each of the four configurations. Confirm the loss starts near ln(10) ≈ 2.30.
 5. **Experiments:**
    - main grid: {GCN, GAT} × {Transformer, BiLSTM}, several seeds each;
