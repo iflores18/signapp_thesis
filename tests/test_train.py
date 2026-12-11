@@ -1,0 +1,313 @@
+"""train.py: the loop, seeding, checkpoint selection, early stopping, logging,
+and the constraint that every hyperparameter is shared by all four
+configurations.
+
+The data is written by the notebook's own section 6 (see notebook_helpers).
+Where a test needs a particular validation curve, `train.evaluate` is replaced
+by a scripted one; training itself still runs for real.
+"""
+
+import dataclasses
+
+import pytest
+import torch
+from torch import nn
+
+import train as train_module
+from config import Config
+from data import collate_fn
+from runtime import load_checkpoint, save_checkpoint, seed_everything
+from tests.notebook_helpers import write_split_dataset
+from train import EarlyStopping, build_run, train, train_one_epoch
+
+ARMS = [pytest.param(s, t, id=f"{s}-{t}") for s in ("gcn", "gat") for t in ("transformer", "bilstm")]
+METRICS = ("train_loss", "train_acc", "val_loss", "val_acc", "val_top5", "lr")
+
+
+@pytest.fixture(scope="module")
+def dataset_dir(pipeline, tmp_path_factory):
+    out_dir, _ = write_split_dataset(pipeline, tmp_path_factory.mktemp("data"))
+    return out_dir
+
+
+def make_config(dataset_dir, tmp_path, **overrides):
+    values = dict(dataset_dir=str(dataset_dir), output_dir=str(tmp_path / "runs"),
+                  n_classes=2, epochs=2, wandb_mode="disabled")
+    values.update(overrides)
+    return Config(**values)
+
+
+class RecordingLogger:
+    def __init__(self):
+        self.config, self.logs, self.summaries, self.finished = None, [], {}, False
+
+    def start(self, run_config):
+        self.config = run_config
+
+    def log(self, metrics, step):
+        self.logs.append((step, metrics))
+
+    def summary(self, values):
+        self.summaries.update(values)
+
+    def finish(self):
+        self.finished = True
+
+
+def scripted_validation(curve, states=None):
+    """Replace train.evaluate with fixed (val_loss, val_acc) per epoch; optionally
+    record the model's weights at each validation."""
+    epochs = iter(curve)
+
+    def fake_evaluate(model, loader, device):
+        if states is not None:
+            states.append({k: v.detach().clone() for k, v in model.state_dict().items()})
+        loss, acc = next(epochs)
+        return loss, acc, acc
+
+    return fake_evaluate
+
+
+def metrics_only(history):
+    return [{k: h[k] for k in METRICS} for h in history]
+
+
+# --- 1. a full training step, all four configurations ----------------------------
+
+
+@pytest.mark.parametrize("spatial, temporal", ARMS)
+def test_training_step_updates_every_component(dataset_dir, tmp_path, spatial, temporal):
+    config = make_config(dataset_dir, tmp_path, spatial=spatial, temporal=temporal)
+    seed_everything(config.seed, config.deterministic)
+    run = build_run(config)
+    model = run.model
+    parts = {"spatial": model.spatial, "temporal": model.temporal,
+             "seam": nn.ModuleList([*model.seam_norm, *model.seam_proj]), "head": model.head}
+    before = {name: [p.detach().clone() for p in part.parameters()] for name, part in parts.items()}
+
+    loss, acc = train_one_epoch(model, run.train_loader, run.optimizer, run.criterion, run.device)
+
+    assert torch.isfinite(torch.tensor(loss)) and 0.0 <= acc <= 1.0
+    for name, part in parts.items():
+        moved = any(not torch.equal(a, b) for a, b in zip(before[name], part.parameters()))
+        assert moved, f"{name} parameters did not change after a training step"
+
+
+# --- 2-3. seeding --------------------------------------------------------------
+
+
+def test_same_seed_gives_identical_results(dataset_dir, tmp_path):
+    """Catches unseeded randomness anywhere: initialisation, shuffling, dropout."""
+    a = train(make_config(dataset_dir, tmp_path / "a", epochs=3, seed=7), logger=RecordingLogger())
+    b = train(make_config(dataset_dir, tmp_path / "b", epochs=3, seed=7), logger=RecordingLogger())
+
+    assert metrics_only(a["history"]) == metrics_only(b["history"])
+    state_a = torch.load(a["checkpoint"], weights_only=True)["model_state"]
+    state_b = torch.load(b["checkpoint"], weights_only=True)["model_state"]
+    assert all(torch.equal(state_a[k], state_b[k]) for k in state_a)
+
+
+def test_different_seeds_give_different_results(dataset_dir, tmp_path):
+    a = train(make_config(dataset_dir, tmp_path / "a", epochs=2, seed=0), logger=RecordingLogger())
+    b = train(make_config(dataset_dir, tmp_path / "b", epochs=2, seed=1), logger=RecordingLogger())
+    assert [h["train_loss"] for h in a["history"]] != [h["train_loss"] for h in b["history"]]
+
+
+def test_seeding_enables_deterministic_algorithms():
+    seed_everything(0, deterministic=True)
+    assert torch.are_deterministic_algorithms_enabled()
+
+
+# --- 4. the best checkpoint is the best, not the last ----------------------------
+
+
+def test_checkpoint_is_the_best_epoch_not_the_last(dataset_dir, tmp_path, monkeypatch):
+    curve = [(1.0, 0.2), (0.9, 0.9), (0.8, 0.5), (0.7, 0.6), (0.6, 0.4)]   # accuracy peaks at epoch 2
+    states = []
+    monkeypatch.setattr(train_module, "evaluate", scripted_validation(curve, states))
+
+    result = train(make_config(dataset_dir, tmp_path, epochs=5), logger=RecordingLogger())
+
+    assert (result["best_epoch"], result["epochs_run"], result["stopped_early"]) == (2, 5, False)
+    checkpoint = torch.load(result["checkpoint"], weights_only=True)
+    assert checkpoint["epoch"] == 2 and checkpoint["val_acc"] == 0.9
+    saved = checkpoint["model_state"]
+    assert all(torch.equal(saved[k], states[1][k]) for k in saved), "not epoch 2's weights"
+    assert not all(torch.equal(saved[k], states[-1][k]) for k in saved), "saved the last epoch"
+
+
+@pytest.mark.parametrize("curve, best_epoch", [
+    ([(1.0, 0.5), (0.8, 0.5), (0.9, 0.5)], 2),    # accuracy tie -> lower validation loss
+    ([(1.0, 0.5), (1.0, 0.5), (1.0, 0.5)], 1),    # tie on both -> earliest epoch
+    ([(0.5, 0.4), (0.9, 0.6)], 2),                # accuracy wins over loss
+])
+def test_checkpoint_tie_breaking(dataset_dir, tmp_path, monkeypatch, curve, best_epoch):
+    monkeypatch.setattr(train_module, "evaluate", scripted_validation(curve))
+    result = train(make_config(dataset_dir, tmp_path, epochs=len(curve)), logger=RecordingLogger())
+    assert result["best_epoch"] == best_epoch
+
+
+# --- 5. early stopping -----------------------------------------------------------
+
+
+def test_early_stopping_fires_at_the_right_epoch(dataset_dir, tmp_path, monkeypatch):
+    """Validation loss reaches its minimum at epoch 3 and never goes lower (an
+    equal value is not a decrease), so with patience 10 training stops after
+    epoch 13 and runs no further epoch."""
+    losses = [1.0, 0.9, 0.8, 0.85, 0.8] + [0.95] * 30
+    calls = []
+    fake = scripted_validation([(loss, 0.5) for loss in losses])
+    monkeypatch.setattr(train_module, "evaluate",
+                        lambda *a: (calls.append(1), fake(*a))[1])
+
+    result = train(make_config(dataset_dir, tmp_path, epochs=100), logger=RecordingLogger())
+
+    assert result["stopped_early"] is True
+    assert result["epochs_run"] == result["stopped_epoch"] == 13 == len(calls)
+
+
+def test_early_stopping_counter():
+    stopper = EarlyStopping(patience=3)
+    decisions = [stopper.step(loss) for loss in [1.0, 0.9, 0.9, 0.95, 0.8, 0.85, 0.85, 0.85]]
+    assert decisions == [False, False, False, False, False, False, False, True]
+
+
+def test_cosine_schedule_uses_t_max_equal_to_epochs(dataset_dir, tmp_path):
+    config = make_config(dataset_dir, tmp_path, epochs=100)
+    run = build_run(config)
+    assert config.cosine_t_max is None and run.scheduler.T_max == 100 == config.t_max
+    for epoch in range(1, 41):
+        run.optimizer.step()
+        run.scheduler.step()
+    expected = 1e-3 * (1 + torch.cos(torch.tensor(torch.pi * 40 / 100)).item()) / 2
+    assert run.optimizer.param_groups[0]["lr"] == pytest.approx(expected, rel=1e-6)
+
+
+# --- 6. checkpoint round trip ----------------------------------------------------
+
+
+@pytest.mark.parametrize("spatial, temporal", ARMS)
+def test_checkpoint_round_trip(dataset_dir, tmp_path, spatial, temporal):
+    config = make_config(dataset_dir, tmp_path, spatial=spatial, temporal=temporal)
+    seed_everything(config.seed, config.deterministic)
+    run = build_run(config)
+    train_one_epoch(run.model, run.train_loader, run.optimizer, run.criterion, run.device)
+    path = tmp_path / "ckpt.pt"
+    save_checkpoint(path, run.model, config, run.n_classes, epoch=1,
+                    label_names=run.train_set.label_names)
+
+    reloaded, checkpoint = load_checkpoint(path)
+    assert Config(**checkpoint["config"]) == config
+
+    x, mask, _ = collate_fn([run.train_set[i] for i in range(len(run.train_set))])
+    run.model.eval()
+    with torch.no_grad():
+        assert torch.equal(run.model(x, mask), reloaded(x, mask))
+
+
+# --- 7. identical hyperparameters across the four configurations -----------------
+
+
+def fingerprint(run):
+    """Everything a hyperparameter could reach: optimiser, scheduler, loss,
+    loaders, early stopping, and the dropout rate in every module."""
+    def loader(dl):
+        return (dl.batch_size, dl.drop_last, dl.num_workers, type(dl.sampler).__name__,
+                dl.collate_fn.__name__)
+
+    return {
+        "optimizer": type(run.optimizer).__name__,
+        "defaults": dict(run.optimizer.defaults),
+        "param_groups": [{k: v for k, v in g.items() if k != "params"}
+                         for g in run.optimizer.param_groups],
+        "scheduler": (type(run.scheduler).__name__, run.scheduler.T_max,
+                      run.scheduler.eta_min, run.scheduler.base_lrs),
+        "criterion": (type(run.criterion).__name__, run.criterion.reduction,
+                      run.criterion.label_smoothing, run.criterion.weight),
+        "train_loader": loader(run.train_loader),
+        "val_loader": loader(run.val_loader),
+        "early_stopping": run.early_stopping.patience,
+        "dropout": sorted({m.p for m in run.model.modules() if isinstance(m, nn.Dropout)}),
+    }
+
+
+def test_hyperparameters_identical_across_configurations(dataset_dir):
+    """The settled defaults, untouched except for the data location and the
+    class count of the synthetic data."""
+    prints = {}
+    for param in ARMS:
+        spatial, temporal = param.values
+        config = Config(spatial=spatial, temporal=temporal, dataset_dir=str(dataset_dir),
+                        n_classes=2)
+        prints[param.id] = fingerprint(build_run(config))
+
+    first = next(iter(prints.values()))
+    for arm, fp in prints.items():
+        assert fp == first, f"{arm} differs from the other configurations"
+    assert first["optimizer"] == "Adam" and first["param_groups"][0]["lr"] == 1e-3
+    assert first["scheduler"][:3] == ("CosineAnnealingLR", 100, 0.0)
+    assert first["criterion"][0] == "CrossEntropyLoss"
+    assert first["train_loader"][:4] == (32, False, 0, "RandomSampler")
+    assert first["early_stopping"] == 10
+    assert first["dropout"] == [0.1]
+
+
+def test_only_the_arms_differ_between_configurations():
+    fields = {f.name for f in dataclasses.fields(Config)}
+    configs = [Config(spatial=s, temporal=t) for s in ("gcn", "gat") for t in ("transformer", "bilstm")]
+    differing = {name for name in fields if len({getattr(c, name) for c in configs}) > 1}
+    assert differing == {"spatial", "temporal"}
+
+
+def test_default_config_is_the_settled_table():
+    c = Config()
+    assert (c.optimizer, c.lr, c.scheduler, c.epochs, c.early_stopping_patience,
+            c.batch_size, c.loss) == ("adam", 1e-3, "cosine", 100, 10, 32, "cross_entropy")
+
+
+def test_rejects_a_class_count_that_disagrees_with_the_data(dataset_dir, tmp_path):
+    with pytest.raises(ValueError, match="n_classes"):
+        build_run(make_config(dataset_dir, tmp_path, n_classes=10))
+
+
+# --- logging ----------------------------------------------------------------------
+
+
+def test_logger_receives_config_metrics_and_summary(dataset_dir, tmp_path):
+    logger = RecordingLogger()
+    result = train(make_config(dataset_dir, tmp_path, spatial="gat", temporal="bilstm",
+                               seed=3, epochs=2), logger=logger)
+
+    c = logger.config
+    assert (c["spatial"], c["temporal"], c["seed"]) == ("gat", "bilstm", 3)
+    assert (c["spatial_cell"], c["temporal_cell"]) == ("GAT", "BiLSTMTemporalCell")
+    assert isinstance(c["git_commit"], str) and len(c["git_commit"]) == 40
+    assert c["t_max"] == 2 and c["lr"] == 1e-3 and c["batch_size"] == 32
+    assert c["params/total"] == sum(c[f"params/{k}"] for k in ("spatial", "temporal", "seam", "head"))
+
+    assert [step for step, _ in logger.logs] == [1, 2]
+    for _, metrics in logger.logs:
+        assert {"train/loss", "train/acc", "val/loss", "val/acc", "lr"} <= set(metrics)
+
+    s = logger.summaries
+    assert (s["best_val_acc"], s["best_epoch"], s["epochs_run"]) == (
+        result["best_val_acc"], result["best_epoch"], 2)
+    assert "params/total" in s and logger.finished
+
+
+def test_wandb_logger_end_to_end_in_disabled_mode(dataset_dir, tmp_path, monkeypatch):
+    """The real WandbLogger, with wandb in disabled mode (no network). Fails,
+    rather than skips, if wandb cannot be imported -- with wandb's own error,
+    since a broken install (e.g. a protobuf mismatch) is not a missing one."""
+    import wandb
+
+    captured = {}
+    real_init = wandb.init
+    monkeypatch.setattr(wandb, "init", lambda **kw: (captured.update(kw), real_init(**kw))[1])
+
+    train(make_config(dataset_dir, tmp_path, spatial="gcn", temporal="bilstm", seed=5, epochs=1))
+
+    assert captured["mode"] == "disabled"
+    assert captured["group"] == "main-grid/gcn-bilstm"
+    assert captured["name"] == "gcn-bilstm-s5" and captured["job_type"] == "main-grid"
+    assert captured["config"]["seed"] == 5 and captured["config"]["git_commit"]

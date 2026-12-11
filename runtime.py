@@ -1,0 +1,132 @@
+"""Pieces shared by train.py and evaluate.py.
+
+Seeding, device and path resolution, model construction from a Config,
+parameter counts by component, git provenance, and checkpoint save / load.
+Kept apart from both entry points so neither has to import the other.
+"""
+
+import os
+import random
+import subprocess
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from config import Config
+from models.graph import build_adjacency
+from models.model import STModel
+from models.spatial import GAT, GCN
+from models.temporal import BiLSTMTemporalCell, TransformerTemporalCell
+
+REPO = Path(__file__).resolve().parent
+
+SPATIAL = {"gcn": GCN, "gat": GAT}
+TEMPORAL = {"transformer": TransformerTemporalCell, "bilstm": BiLSTMTemporalCell}
+
+
+def resolve_path(path) -> Path:
+    """Relative paths in a Config resolve against the repository root."""
+    path = Path(path)
+    return path if path.is_absolute() else (REPO / path).resolve()
+
+
+def resolve_device(name: str) -> torch.device:
+    if name == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(name)
+
+
+def seed_everything(seed: int, deterministic: bool) -> None:
+    """Seed Python, NumPy and torch (CPU and every CUDA device) from one value.
+
+    With `deterministic`, also require deterministic kernels. On CUDA that
+    needs CUBLAS_WORKSPACE_CONFIG set before cuBLAS initialises, hence the
+    environment variable; it has no effect on CPU.
+    """
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+    if deterministic:
+        os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")
+    torch.use_deterministic_algorithms(deterministic)
+    torch.backends.cudnn.deterministic = deterministic
+    torch.backends.cudnn.benchmark = not deterministic
+
+
+def build_model(config: Config, n_classes: int) -> STModel:
+    """The STModel for `config`'s two arms. Every other argument is shared by
+    all four configurations. The graph is the default from models/graph.py:
+    bone edges plus all four semantic shortcut groups."""
+    return STModel(
+        spatial_cls=SPATIAL[config.spatial],
+        temporal_cls=TEMPORAL[config.temporal],
+        n_blocks=config.n_blocks,
+        C_in=config.C_in,
+        hidden=config.hidden,
+        n_classes=n_classes,
+        A=build_adjacency(),
+        L_spatial=config.L_spatial,
+        L_temporal=config.L_temporal,
+        n_heads=config.n_heads,
+        dropout=config.dropout,
+    )
+
+
+def parameter_counts(model: STModel) -> dict:
+    """Trainable parameters by component, for the setup table.
+
+    spatial   every spatial cell, all blocks
+    temporal  every temporal cell, all blocks
+    seam      the seam LayerNorms and projections
+    head      the classifier
+    """
+    def count(modules):
+        return sum(p.numel() for m in modules for p in m.parameters() if p.requires_grad)
+
+    counts = {
+        "spatial": count(model.spatial),
+        "temporal": count(model.temporal),
+        "seam": count(list(model.seam_norm) + list(model.seam_proj)),
+        "head": count([model.head]),
+    }
+    counts["total"] = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    if counts["total"] != sum(v for k, v in counts.items() if k != "total"):
+        raise RuntimeError("parameter components do not add up to the total")
+    return counts
+
+
+def git_info() -> dict:
+    """The commit the code was run from, and whether the tree had changes."""
+    def git(*args):
+        return subprocess.run(
+            ["git", *args], cwd=REPO, capture_output=True, text=True, check=True
+        ).stdout.strip()
+
+    try:
+        return {"git_commit": git("rev-parse", "HEAD"),
+                "git_dirty": bool(git("status", "--porcelain"))}
+    except (OSError, subprocess.CalledProcessError):
+        return {"git_commit": None, "git_dirty": None}
+
+
+def save_checkpoint(path, model: STModel, config: Config, n_classes: int, **extra) -> None:
+    """Weights plus everything needed to rebuild the model and trace the run.
+    Only tensors and plain Python values, so it loads with weights_only=True."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save(
+        {"model_state": model.state_dict(), "config": config.to_dict(),
+         "n_classes": n_classes, **extra},
+        path,
+    )
+
+
+def load_checkpoint(path, device="cpu"):
+    """Rebuild the model from a checkpoint. Returns (model in eval mode, checkpoint dict)."""
+    checkpoint = torch.load(path, map_location=device, weights_only=True)
+    config = Config(**checkpoint["config"])
+    model = build_model(config, checkpoint["n_classes"])
+    model.load_state_dict(checkpoint["model_state"], strict=True)
+    return model.to(device).eval(), checkpoint

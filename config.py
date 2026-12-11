@@ -1,22 +1,50 @@
 """Run configuration.
 
 Holds every value that is a choice rather than a consequence. No model code
-lives here, and no module reads this file -- `main.py` constructs objects from
-it and passes what they need explicitly, so the modules stay importable and
-testable on their own.
+lives here, and neither `models/` nor `data.py` reads this file: only the entry
+points (`main.py`, `train.py`, `evaluate.py`) read a Config and pass what each
+module needs explicitly, so the modules stay importable and testable on their
+own.
+
+The comparison constraint
+-------------------------
+The four configurations (spatial x temporal) differ ONLY in `spatial` and
+`temporal`. Every other field is shared by all four arms; a value that varied by
+arm would be a confound in the comparison the thesis exists to make.
+`tests/test_train.py::test_hyperparameters_identical_across_configurations`
+checks what actually reaches the optimiser, scheduler, loss and loader.
 """
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+
+SPATIAL_CELLS = ("gcn", "gat")
+TEMPORAL_CELLS = ("transformer", "bilstm")
 
 
 @dataclass
 class Config:
-    # data / optimisation
-    batch_size: int = 16
-    lr: float = 1e-3
-    epochs: int = 100
+    # --- the two arms: the only fields that differ between configurations -----
+    spatial: str = "gcn"            # one of SPATIAL_CELLS
+    temporal: str = "transformer"   # one of TEMPORAL_CELLS
 
-    # architecture
+    # --- optimisation (settled; identical across configurations) --------------
+    optimizer: str = "adam"         # torch.optim.Adam with PyTorch's default betas and eps
+    lr: float = 1e-3
+    weight_decay: float = 0.0
+    scheduler: str = "cosine"       # torch.optim.lr_scheduler.CosineAnnealingLR
+    # T_max of the cosine schedule, in epochs. None means `epochs`: the schedule
+    # is laid out over the full budget and is deliberately left unfinished when
+    # early stopping fires first.
+    cosine_t_max: int | None = None
+    lr_min: float = 0.0             # eta_min of the cosine schedule
+    epochs: int = 100
+    # Stop when validation loss has not reached a new minimum for this many
+    # consecutive epochs.
+    early_stopping_patience: int = 10
+    loss: str = "cross_entropy"
+    batch_size: int = 32            # used only by the DataLoader
+
+    # --- architecture ----------------------------------------------------------
     #
     # Three depth parameters, deliberately independent. n_blocks is the
     # arrangement parameter -- how many times spatial and temporal mixing
@@ -33,6 +61,47 @@ class Config:
     V: int = 75              # joints in the skeleton graph
     hidden: int = 64         # channel width after the first spatial block
     n_heads: int = 4
+    # One rate for every cell in every arm. The GCN rate is still an open
+    # decision; this value is the pre-existing default, not a tuned choice.
     dropout: float = 0.1
 
     n_classes: int = 10
+
+    # --- reproducibility -------------------------------------------------------
+    seed: int = 0
+    deterministic: bool = True      # torch.use_deterministic_algorithms(True)
+
+    # --- data and runtime ------------------------------------------------------
+    # Relative paths resolve against the repository root.
+    dataset_dir: str = "../split_dataset"
+    num_workers: int = 0
+    device: str = "auto"            # "auto" -> CUDA when available, else CPU
+    output_dir: str = "runs"
+
+    # --- experiment tracking ---------------------------------------------------
+    experiment: str = "main-grid"   # one name per experiment; becomes a wandb tag
+    # Which data split produced this run, recorded on every per-clip prediction.
+    # A label only: there is no fold machinery yet (the evaluation protocol,
+    # likely leave-one-signer-out, is undecided), so the one fixed
+    # train/val/test split is "fixed".
+    fold: str = "fixed"
+    wandb_project: str = "signapp"
+    wandb_mode: str = "online"      # "online", "offline" or "disabled"
+
+    def __post_init__(self):
+        if self.spatial not in SPATIAL_CELLS:
+            raise ValueError(f"spatial must be one of {SPATIAL_CELLS}, got {self.spatial!r}")
+        if self.temporal not in TEMPORAL_CELLS:
+            raise ValueError(f"temporal must be one of {TEMPORAL_CELLS}, got {self.temporal!r}")
+
+    @property
+    def t_max(self) -> int:
+        """The cosine schedule's T_max actually used."""
+        return self.epochs if self.cosine_t_max is None else self.cosine_t_max
+
+    @property
+    def run_name(self) -> str:
+        return f"{self.spatial}-{self.temporal}-s{self.seed}"
+
+    def to_dict(self) -> dict:
+        return asdict(self)

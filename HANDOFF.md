@@ -1,6 +1,6 @@
 # signapp — status report and handoff
 
-Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py` was built. Suite: 174 passed (`uv run pytest -q`, ~45 s).
+Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py`, then `train.py` / `evaluate.py` were built. Suite: 213 passed (`uv run pytest -q`, ~30 s), **given wandb 0.20.1 installed locally**; see *Dependency blocker* below.
 
 ## Project in one paragraph
 
@@ -15,11 +15,11 @@ Isolated sign language recognition (ISLR) for Panamanian Sign Language (LSP), fo
 
 | Item | Value |
 |---|---|
-| Signers | 1 (`P_09`) |
-| Clips | 100, in 10 classes, 10 clips per class |
-| Frames | 10,459 in total; longest clip 172 frames |
+| Signers | 1 (`P_09`) extracted so far. **The full dataset has 26 signers**, about 100 clips each apart from two |
+| Clips | 100 for `P_09`, in 10 classes, 10 clips per class |
+| Frames | 10,459 for `P_09`; longest clip 172 frames |
 | Split | stratified by label, train/val/test = 70/15/15, seed 42 |
-| Signer-independent split | no (only one signer) |
+| Signer-independent split | no: only `P_09` is extracted. The evaluation protocol is undecided, likely leave-one-signer-out over the 26 signers |
 | Classes | a_veces, buenos_dias, como_se_dice, cual_es_tu_nombre, cuidado, de_nada, encantado_de_conocerte, poco_a_poco, por_favor, repetir |
 
 Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frames`, `keypoints`, `sequences`, `sequences_normalized`, `split_dataset`). The paths are hard-coded in notebook cell 0. A `wlasl/` folder also sits there, but no code uses it; ask the user before using it.
@@ -59,6 +59,72 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
 - **Checked on real data** (2026-12-10): a 30-clip subset rebuilt in the 300-value layout, run through the notebook's §3–§9, then Dataset → DataLoader (batch size 8) → `STModel`. Batches padded to their own longest clip (172, 115, 112), every padded value was 0, trust stayed in [0, 1], and all four configurations ran forward with finite output.
 - **Not implemented, possible later optimisation: length-bucketed batching.** On the real training lengths, global padding to `MAX_LEN` wastes 39.0% of positions. Per-batch padding in random order still wastes 25.3% (batch size 8), 28.5% (16) or 31.1% (32). Bucketing would cut that further, but it interacts with shuffling.
 
+### Training and evaluation: `config.py`, `runtime.py`, `train.py`, `evaluate.py`, `main.py`
+
+- **`config.py`** holds the settled values:
+  - Adam, lr 1e-3, weight decay 0;
+  - CosineAnnealingLR with `T_max = epochs` = 100 and `eta_min` 0;
+  - 100 epochs;
+  - early stopping on validation loss with patience 10;
+  - batch size 32, cross-entropy.
+
+  It also holds the arms (`spatial`, `temporal`), `seed`, `deterministic`, paths and the wandb settings. **Only `spatial` and `temporal` differ between the four configurations**; tests check that.
+- **`runtime.py`** holds what both entry points need:
+  - `seed_everything` seeds Python, NumPy, torch and CUDA, and calls `torch.use_deterministic_algorithms`;
+  - `build_model` builds the model, using the default graph with all 118 edges;
+  - `parameter_counts` gives spatial / temporal / seam / head / total;
+  - `git_info` gives the commit and whether the tree had uncommitted changes;
+  - `save_checkpoint` and `load_checkpoint` save and load; checkpoints load with `weights_only=True`.
+- **`train.py`**:
+  - `train(config, logger=None)` runs one configuration.
+  - Each epoch it trains, then validates with `evaluate.evaluate`, so validation and test numbers come from the same code.
+  - **Checkpoint:** the best validation accuracy, not the last epoch. Ties go to the lower validation loss, then to the earlier epoch.
+  - **Early stopping:** stop after 10 consecutive epochs without a strictly new validation-loss minimum.
+  - It writes `runs/{experiment}/{spatial}-{temporal}-s{seed}/best.pt`, `history.json` and `summary.json`.
+  - `best.pt` contains the weights, config, epoch, validation metrics, class names, git commit and the training-time computational metrics.
+- **`evaluate.py`**:
+  - `evaluate(model, loader, device)` returns `(loss, top1, top5)`.
+  - `evaluate_checkpoint(path, split)` **always** writes `predictions_{split}.csv`, the primary output. It has one row per clip with experiment, spatial, temporal, seed, fold, split, checkpoint epoch, git commit, clip id, signer, true and predicted label (index and name), correct, and one `logit:<class>` column per class. Files from different configurations, seeds and folds concatenate and join on `clip`. McNemar, Wilcoxon and per-signer breakdowns run from these files without retraining.
+  - It also writes `eval_{split}.json` (per-signer accuracy and computational metrics) and `confusion_{split}.csv` / `.npy` (rows = true class).
+  - `fold` comes from `Config.fold`, a label only (`"fixed"` for the current fixed split); there is no fold machinery.
+  - Computational metrics: parameters by component, inference latency per clip at batch size 1, and peak GPU memory (None on CPU); the mean epoch time is carried over from training.
+  - Command line: `python evaluate.py <best.pt> --split test`.
+- **`main.py`**: `python main.py --spatial gat --temporal bilstm --seed 1`.
+- **wandb:**
+  - logged config: all `Config` fields, `t_max`, the cell class names, the git commit and dirty flag, parameter counts, the device and the torch version;
+  - per epoch: `train/loss`, `train/acc`, `val/loss`, `val/acc`, `val/top5`, `lr` and epoch times;
+  - summary: best val acc and loss, best epoch, epochs run, whether it stopped early, mean epoch time, peak GPU memory and parameter counts.
+
+  **Grouping:**
+  - group: `"{experiment}/{spatial}-{temporal}"`, so the seeds of one configuration aggregate and the four groups sit side by side;
+  - job_type: the experiment;
+  - tags: experiment, spatial, temporal;
+  - run name: `{spatial}-{temporal}-s{seed}`.
+- **Determinism:** with `torch.use_deterministic_algorithms(True)`, all four configurations run forward and backward on CPU without any op refusing, and two runs with the same seed give bit-identical histories and weights. **CUDA is untested**: this machine has a CPU-only torch build. `seed_everything` sets `CUBLAS_WORKSPACE_CONFIG`, which CUDA requires for deterministic mode.
+- **Checked on real data** (2026-12-10): all four configurations trained for 3 epochs and were evaluated on test, using the 30-clip real subset in the 300-value layout. Mean epoch time on CPU was 17–28 s for 21 training clips. Parameter counts:
+
+  | Configuration | Spatial | Temporal | Seam | Head | Total |
+  |---|---|---|---|---|---|
+  | GCN + Transformer | 4,480 | 149,376 | 576 | 650 | 155,082 |
+  | GCN + BiLSTM | 4,480 | 50,176 | 576 | 650 | 55,882 |
+  | GAT + Transformer | 18,432 | 149,376 | 576 | 650 | 169,034 |
+  | GAT + BiLSTM | 18,432 | 50,176 | 576 | 650 | 69,834 |
+
+  The Transformer arm has about 3× the BiLSTM arm's temporal parameters at the same width. That is a capacity difference between arms, not a hyperparameter, but the comparison has to acknowledge it.
+
+### Dependency blocker (open, needs a decision)
+
+wandb is **not** in `pyproject.toml` / `uv.lock`, for two reasons:
+
+1. **The lock cannot be re-resolved.** PyPI no longer lists `mediapipe 0.10.14` (only 0.10.15 and 0.10.18 remain); its wheel files still download, so `uv sync` from the existing lock works. Adding any dependency forces a re-resolve, and that fails.
+2. **Current wandb conflicts with mediapipe.** mediapipe 0.10.14 needs `protobuf <5`, and wandb ≥ 0.21 needs `protobuf ≥5`. wandb 0.20.1 is the newest release that works with protobuf 4.25.9.
+
+For now, wandb 0.20.1 is installed in `.venv` with `uv pip install`, outside the lock. A fresh `uv sync` will not have it, and `test_wandb_logger_end_to_end_in_disabled_mode` will then fail, deliberately rather than silently. Options:
+- (a) upgrade mediapipe, which changes the extractor right before re-extraction;
+- (b) pin mediapipe to its direct wheel URL (Windows / CPython 3.12 only);
+- (c) separate environments for extraction (mediapipe) and training (wandb, current protobuf), via uv dependency groups declared as conflicting;
+- (d) accept wandb 0.20.1 once the lock can be re-resolved.
+
 ### Models: `models/`
 
 - **`graph.py`**: the 75-node skeleton. Nodes 0–11 are pose, 12–32 face, 33–53 left hand, 54–74 right hand.
@@ -82,7 +148,7 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
   - The forward pass takes `x: [N, T, V, C_in]` and `mask: [N, T]` (bool, True = real frame) and returns logits `[N, n_classes]`.
 - **`config.py`**: a `Config` dataclass with batch size 16, lr 1e-3, 100 epochs, `n_blocks` 2, `L_spatial` 1, `L_temporal` 1, `C_in` 4, `V` 75, `hidden` 64, `n_heads` 4, dropout 0.1, `n_classes` 10. **Modules never read `Config`**: only `main.py` should build objects from it.
 
-### Tests: `tests/`, 122 test functions (174 collected with parametrisation)
+### Tests: `tests/`, 150 test functions (213 collected with parametrisation)
 
 `test_shapes`, `test_masking`, `test_pos_encoding`, `test_depth`, `test_bilstm`, `test_spatial` (includes `test_graph_matches_pipeline` and `test_graph_is_connected`), `test_gat`, `test_trust_channel`. Some tests execute notebook cells to check that the notebook definitions agree with the `models/` code.
 
@@ -90,15 +156,7 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
 
 ## 2. What is still a placeholder
 
-Every one of these raises `NotImplementedError`. The data path (`data.py`) is done; training and evaluation are not.
-
-| File | Stubs | Contract already written in the docstring |
-|---|---|---|
-| `train.py` | `train_one_epoch(model, loader, optimizer, criterion, device)`, `train(model, train_loader, val_loader, config, device)` | |
-| `evaluate.py` | `evaluate(model, loader, device)` → `(loss, top1, top5)`; `confusion(model, loader, device, n_classes)` | |
-| `main.py` | `main()` | Builds every object from `Config` and runs one configuration. Batch size lives only in `Config` and `main.py`. |
-
-`Config` also has no fields yet for choosing the spatial or temporal class, the edge-group flags, `edge_importance`, a seed, weight decay, the device or the data paths.
+Nothing in the code. `data.py`, `train.py`, `evaluate.py` and `main.py` are implemented. Still open, and not to be picked by an agent: horizontal-flip augmentation (needs a left/right landmark swap in `data.py`), WLASL pretraining, focal loss, length-bucketed batching. The GCN dropout rate is also open (currently the pre-existing 0.1, shared by every cell in every arm). Also deliberately not built: fold / cross-validation machinery, because the evaluation protocol (likely leave-one-signer-out over 26 signers) is undecided and would change how splits are produced.
 
 ### Stale or inconsistent items, found while preparing this report
 
@@ -198,19 +256,16 @@ Padded frames are exactly 0 in all four channels. Trust is in [0, 1], with face 
    - a smaller last batch;
    - full forward passes;
    - the guards.
-3. **Extend `Config`** with: spatial and temporal arm choice, the edge-group flags, `edge_importance`, `seed`, `weight_decay`, `device`, the dataset directory (passed to `SkeletonDataset`), the batch size (used only by the DataLoader), optional gradient clipping and early-stopping patience. Keep the rule that modules never read `Config`.
-4. **`main.py`**: seed everything → `build_edges(...)` → `build_adjacency(edges)` (pass the raw `A`; cells normalise it themselves) → `STModel(...)` → data loaders → `train` → `evaluate` on test. Log the parameter count for each configuration; computational cost is part of the thesis.
-5. **`train.py`**: AdamW, cross-entropy, a scheduler (cosine is a reasonable default), model selection by best validation accuracy or loss, a checkpoint of the best model, per-epoch logs (CSV or JSON). The loop should move `x`, `mask` and `y` to the device and call `model(x, mask)`.
-6. **`evaluate.py`**: average loss, top-1, top-5 and a confusion matrix, in `torch.no_grad()` and `model.eval()`. With 10 classes, top-5 says little; report it, but lead with top-1.
-7. **Sanity checks before any real runs.** Overfit one batch to about 100% accuracy for each of the four configurations. Confirm the loss starts near ln(10) ≈ 2.30.
-8. **Experiments:**
+3. ~~Extend `Config`, `main.py`, `train.py`, `evaluate.py`~~ **Done 2026-12-10** (see *Training and evaluation* above). Still to decide: the *Dependency blocker* above.
+4. **Sanity checks before any real runs.** Overfit one batch to about 100% accuracy for each of the four configurations. Confirm the loss starts near ln(10) ≈ 2.30.
+5. **Experiments:**
    - main grid: {GCN, GAT} × {Transformer, BiLSTM}, several seeds each;
    - edge-set ablation via `build_edges` flags;
    - depth-arrangement ablation, e.g. N=3 with L_t=1 vs. N=1 with L_t=3;
    - trust-channel ablation: C_in=3 by dropping channel 3 in the Dataset.
 
    Also record cost: parameter count, FLOPs or multiply-accumulates, inference latency.
-9. **Statistical caution.** The test split has 15 clips, so one clip is worth 6.7 accuracy points. Use several seeds, consider repeated stratified splits or k-fold, and report mean ± std. All data comes from one signer, so results say nothing about other signers. State this as a limitation.
-10. Housekeeping: update the README.
+6. **Statistical caution.** Use several seeds and report mean ± std. Paired tests run from the per-clip predictions: McNemar between configurations on the same clips, Wilcoxon over per-signer accuracies. The current 15-clip test split and single signer are artefacts of only `P_09` being extracted; re-check both after extraction.
+7. Housekeeping: update the README.
 
 Commit style used so far: `feat: …` subject lines, one feature per commit, tests in the same commit.
