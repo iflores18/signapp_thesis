@@ -70,7 +70,8 @@ def build_model(config: Config, n_classes: int) -> STModel:
         L_spatial=config.L_spatial,
         L_temporal=config.L_temporal,
         n_heads=config.n_heads,
-        dropout=config.dropout,
+        dropout=config.temporal_dropout,
+        spatial_dropout=config.spatial_dropout,
     )
 
 

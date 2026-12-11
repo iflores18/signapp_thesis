@@ -22,6 +22,16 @@ being distinguishable. GCN is the more susceptible of the two: its coefficients
 come from the fixed normalised adjacency, so a node can only average its
 neighbours uniformly, whereas GAT's learned coefficients can concentrate.
 
+Dropout
+-------
+`dropout` has no default: it is a tuned hyperparameter, set once in config.py
+(`spatial_dropout`, 0.2) and passed to whichever spatial cell an arm uses, so
+the two cells cannot drift apart and confound regularisation strength with
+aggregation. It applies to the layer input, all four channels including trust;
+GAT applies the same p to its normalised attention coefficients as well, as in
+Velickovic et al. That attention dropout is the one asymmetry left: GCN has no
+coefficients to drop.
+
 The dense form is deliberate. `torch.matmul(A_hat, h)` broadcasts [V, V]
 against [N*T, V, C] in one call, with no per-sample replication and no
 edge_index bookkeeping, and hand-writing both cells from this base keeps them
@@ -45,7 +55,8 @@ class _GraphCell(nn.Module):
         A: torch.Tensor | None = None,
         num_layers: int = 1,
         edge_importance: bool = False,
-        dropout: float = 0.1,
+        *,
+        dropout: float,
     ):
         super().__init__()
         if num_layers < 1:
@@ -161,7 +172,8 @@ class GCN(_GraphCell):
         num_layers: int = 1,
         edge_importance: bool = False,
         bias: bool = True,
-        dropout: float = 0.1,
+        *,
+        dropout: float,
     ):
         super().__init__(
             in_channels,
@@ -252,7 +264,8 @@ class GAT(_GraphCell):
         A: torch.Tensor | None = None,
         num_layers: int = 1,
         n_heads: int = 4,
-        dropout: float = 0.2,
+        *,
+        dropout: float,
     ):
         super().__init__(
             in_channels,

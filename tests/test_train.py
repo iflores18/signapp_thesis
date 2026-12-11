@@ -227,7 +227,11 @@ def fingerprint(run):
         "train_loader": loader(run.train_loader),
         "val_loader": loader(run.val_loader),
         "early_stopping": run.early_stopping.patience,
-        "dropout": sorted({m.p for m in run.model.modules() if isinstance(m, nn.Dropout)}),
+        # Spatial dropout must match across all four arms. Temporal dropout is
+        # compared per temporal cell type in test_spatial_cells_read_dropout_from_config:
+        # a one-layer BiLSTM has no dropout module at all, by construction.
+        "spatial_dropout": sorted({m.p for m in run.model.spatial.modules()
+                                   if isinstance(m, nn.Dropout)}),
     }
 
 
@@ -249,7 +253,50 @@ def test_hyperparameters_identical_across_configurations(dataset_dir):
     assert first["criterion"][0] == "CrossEntropyLoss"
     assert first["train_loader"][:4] == (32, False, 0, "RandomSampler")
     assert first["early_stopping"] == 10
-    assert first["dropout"] == [0.1]
+    assert first["spatial_dropout"] == [0.2]
+
+
+@pytest.mark.parametrize("spatial, temporal", ARMS)
+def test_spatial_cells_read_dropout_from_config(spatial, temporal):
+    """Both spatial cells take their rate from config.spatial_dropout -- input
+    dropout, and for GAT the attention-coefficient dropout too -- and the
+    temporal cells from config.temporal_dropout. Unusual values, so a cell
+    falling back to a default of its own cannot pass by coincidence."""
+    from runtime import build_model
+    from models.spatial import GAT
+
+    config = Config(spatial=spatial, temporal=temporal, spatial_dropout=0.37, temporal_dropout=0.11)
+    model = build_model(config, n_classes=10)
+
+    for cell in model.spatial:
+        rates = {m.p for m in cell.modules() if isinstance(m, nn.Dropout)}
+        assert rates == {0.37}, f"{spatial}: spatial dropout rates {rates}"
+        assert cell.dropout.p == 0.37                       # input dropout, all four channels
+        if isinstance(cell, GAT):
+            assert cell.attn_dropout.p == 0.37              # same p on the attention coefficients
+
+    for cell in model.temporal:
+        if temporal == "transformer":
+            assert {m.p for m in cell.modules() if isinstance(m, nn.Dropout)} == {0.11}
+        else:
+            # Received the configured rate, but nn.LSTM drops only between
+            # layers, so at L_temporal=1 nothing is applied.
+            assert cell.dropout == 0.11 and cell.lstm.dropout == 0.0
+            assert not any(isinstance(m, nn.Dropout) for m in cell.modules())
+
+
+def test_default_spatial_dropout_is_the_decided_value():
+    assert Config().spatial_dropout == 0.2 and Config().temporal_dropout == 0.1
+
+
+@pytest.mark.parametrize("cell_name", ["GCN", "GAT"])
+def test_spatial_cells_have_no_default_dropout(cell_name):
+    """A cell built without an explicit rate fails, instead of silently using
+    a rate of its own that could differ from the other arm's."""
+    import models.spatial as spatial_module
+
+    with pytest.raises(TypeError, match="dropout"):
+        getattr(spatial_module, cell_name)(4, 64)
 
 
 def test_only_the_arms_differ_between_configurations():

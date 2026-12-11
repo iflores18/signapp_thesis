@@ -289,8 +289,8 @@ def test_trust_channel_is_zero_at_padded_positions():
 
 def test_first_spatial_layer_widths_follow_c_in():
     """4 -> hidden, not 3 -> hidden."""
-    gcn = GCN(C_IN, HIDDEN, A=build_adjacency())
+    gcn = GCN(C_IN, HIDDEN, A=build_adjacency(), dropout=0.0)
     assert gcn.weight[0].shape == (C_IN, HIDDEN)
 
-    gat = GAT(C_IN, HIDDEN, A=build_adjacency(), n_heads=4)
+    gat = GAT(C_IN, HIDDEN, A=build_adjacency(), n_heads=4, dropout=0.0)
     assert gat.weight[0].shape == (4, C_IN, HIDDEN)

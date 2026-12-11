@@ -212,7 +212,7 @@ def test_self_loop_check_fires_when_the_diagonal_is_missing():
         "models.spatial.torch.eye", return_value=torch.zeros(A.shape[0], A.shape[0])
     ):
         with pytest.raises(ValueError, match="self-loops"):
-            GAT(C_IN, C_OUT, A=A)
+            GAT(C_IN, C_OUT, A=A, dropout=0.0)
 
 
 # --- gradients and depth -------------------------------------------------------

@@ -35,8 +35,14 @@ class STModel(nn.Module):
         L_temporal: int = 1,
         n_heads: int = 4,
         dropout: float = 0.1,
+        spatial_dropout: float | None = None,
     ):
+        """`dropout` is the temporal cells' rate; `spatial_dropout` the spatial
+        cells' rate, defaulting to `dropout` when not given. The two are kept
+        separate because they are set separately in config.py."""
         super().__init__()
+        if spatial_dropout is None:
+            spatial_dropout = dropout
         self.n_blocks = n_blocks
         self.L_spatial = L_spatial
         self.L_temporal = L_temporal
@@ -53,10 +59,11 @@ class STModel(nn.Module):
             # weights across depth, which is a different architecture.
             self.spatial.append(
                 spatial_cls(
-                    c_in, hidden, A, num_layers=L_spatial, n_heads=n_heads, dropout=dropout
+                    c_in, hidden, A, num_layers=L_spatial, n_heads=n_heads,
+                    dropout=spatial_dropout,
                 )
                 if _accepts(spatial_cls, "n_heads")
-                else spatial_cls(c_in, hidden, A, num_layers=L_spatial, dropout=dropout)
+                else spatial_cls(c_in, hidden, A, num_layers=L_spatial, dropout=spatial_dropout)
             )
             self.temporal.append(
                 temporal_cls(

@@ -61,9 +61,17 @@ class Config:
     V: int = 75              # joints in the skeleton graph
     hidden: int = 64         # channel width after the first spatial block
     n_heads: int = 4
-    # One rate for every cell in every arm. The GCN rate is still an open
-    # decision; this value is the pre-existing default, not a tuned choice.
-    dropout: float = 0.1
+    # Spatial cells (GCN and GAT alike): decided 2026-12-10, matching the SLR
+    # precedent. It applies to all four input channels, the trust channel
+    # included; GAT uses the same p on its attention coefficients (Velickovic et
+    # al.). Known, accepted interaction: during training about a fifth of trust
+    # values are zeroed (read as "absent") and the rest scaled by 1/(1-p) = 1.25.
+    spatial_dropout: float = 0.2
+    # Temporal cells: Vaswani et al. (2017)'s base-model rate (P_drop = 0.1,
+    # section 5.4; verify against the paper before citing) and PyTorch's default
+    # for nn.TransformerEncoderLayer. A one-layer BiLSTM applies no dropout at
+    # all (nn.LSTM drops only between layers).
+    temporal_dropout: float = 0.1
 
     n_classes: int = 10
 

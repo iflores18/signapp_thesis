@@ -1,6 +1,6 @@
 # signapp — status report and handoff
 
-Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py`, then `train.py` / `evaluate.py` were built. Suite: 213 passed (`uv run pytest -q`, ~30 s), **given wandb 0.20.1 installed locally**; see *Dependency blocker* below.
+Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py`, then `train.py` / `evaluate.py` were built. Suite: 220 passed (`uv run pytest -q`, ~30 s), **given wandb 0.20.1 installed locally**; see *Dependency blocker* below.
 
 ## Project in one paragraph
 
@@ -66,7 +66,8 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
   - CosineAnnealingLR with `T_max = epochs` = 100 and `eta_min` 0;
   - 100 epochs;
   - early stopping on validation loss with patience 10;
-  - batch size 32, cross-entropy.
+  - batch size 32, cross-entropy;
+  - `spatial_dropout` 0.2 for both spatial cells (decided), `temporal_dropout` 0.1: Vaswani et al. (2017)'s base-model rate and PyTorch's default for `nn.TransformerEncoderLayer` (verify the paper's value, §5.4, before it reaches the thesis).
 
   It also holds the arms (`spatial`, `temporal`), `seed`, `deterministic`, paths and the wandb settings. **Only `spatial` and `temporal` differ between the four configurations**; tests check that.
 - **`runtime.py`** holds what both entry points need:
@@ -148,7 +149,7 @@ For now, wandb 0.20.1 is installed in `.venv` with `uv pip install`, outside the
   - The forward pass takes `x: [N, T, V, C_in]` and `mask: [N, T]` (bool, True = real frame) and returns logits `[N, n_classes]`.
 - **`config.py`**: a `Config` dataclass with batch size 16, lr 1e-3, 100 epochs, `n_blocks` 2, `L_spatial` 1, `L_temporal` 1, `C_in` 4, `V` 75, `hidden` 64, `n_heads` 4, dropout 0.1, `n_classes` 10. **Modules never read `Config`**: only `main.py` should build objects from it.
 
-### Tests: `tests/`, 150 test functions (213 collected with parametrisation)
+### Tests: `tests/`, 153 test functions (220 collected with parametrisation)
 
 `test_shapes`, `test_masking`, `test_pos_encoding`, `test_depth`, `test_bilstm`, `test_spatial` (includes `test_graph_matches_pipeline` and `test_graph_is_connected`), `test_gat`, `test_trust_channel`. Some tests execute notebook cells to check that the notebook definitions agree with the `models/` code.
 
@@ -156,7 +157,7 @@ For now, wandb 0.20.1 is installed in `.venv` with `uv pip install`, outside the
 
 ## 2. What is still a placeholder
 
-Nothing in the code. `data.py`, `train.py`, `evaluate.py` and `main.py` are implemented. Still open, and not to be picked by an agent: horizontal-flip augmentation (needs a left/right landmark swap in `data.py`), WLASL pretraining, focal loss, length-bucketed batching. The GCN dropout rate is also open (currently the pre-existing 0.1, shared by every cell in every arm). Also deliberately not built: fold / cross-validation machinery, because the evaluation protocol (likely leave-one-signer-out over 26 signers) is undecided and would change how splits are produced.
+Nothing in the code. `data.py`, `train.py`, `evaluate.py` and `main.py` are implemented. Still open, and not to be picked by an agent: horizontal-flip augmentation (needs a left/right landmark swap in `data.py`), WLASL pretraining, focal loss, length-bucketed batching. The spatial dropout rate is decided (see *Decision: spatial dropout 0.2*); the temporal rate is 0.1, Vaswani et al.'s base-model rate and PyTorch's `TransformerEncoderLayer` default. Also deliberately not built: fold / cross-validation machinery, because the evaluation protocol (likely leave-one-signer-out over 26 signers) is undecided and would change how splits are produced.
 
 ### Stale or inconsistent items, found while preparing this report
 
@@ -244,6 +245,31 @@ Padded frames are exactly 0 in all four channels. Trust is in [0, 1], with face 
 
 ---
 
+## Decision: spatial dropout 0.2
+
+**Decided 2026-12-10 by the user,** matching the one sign-language-recognition precedent.
+
+- **Where it is set:** `config.py` → `spatial_dropout = 0.2`. It is passed to whichever spatial cell an arm uses. GCN and GAT have **no default rate**; constructing either without one raises an error, so neither can silently use a rate of its own.
+- **Where it applies:**
+  - to the input of every spatial layer, all four channels, the trust channel included, with no channel excluded;
+  - in GAT, also to the normalised attention coefficients, with the same p, as in Veličković et al.
+- **Why it is shared:** dropout is a tuned hyperparameter, not an architectural property. Letting it differ between GCN and GAT would confound regularisation strength with the aggregation rule being compared.
+- **What stays asymmetric:** GAT has attention dropout at all; GCN has no coefficients to drop.
+- **Temporal cells are separate:** `temporal_dropout` = 0.1, the base-model rate of Vaswani et al. (2017) and PyTorch's default for `nn.TransformerEncoderLayer`. **Verify the paper's value (§5.4, P_drop = 0.1, quoted from memory here) before it reaches the thesis's setup section.** A one-layer BiLSTM applies no dropout at all, because `nn.LSTM` drops only between layers.
+- **Tests:**
+  - `test_spatial_cells_read_dropout_from_config` sets unusual rates (0.37 spatial, 0.11 temporal) and checks every dropout module, GAT's attention dropout included, in all four configurations;
+  - `test_spatial_cells_have_no_default_dropout`;
+  - spatial dropout is part of the cross-configuration fingerprint.
+
+## Known limitations (for the thesis)
+
+- **Pending re-check after extraction:** **one signer** (`P_09`). This reflects only `P_09` being extracted, not the dataset, which has 26 signers. Re-check after extraction; do not carry it into the thesis as is.
+- **Pending re-check after extraction:** **small evaluation splits** (15 test and 15 validation clips, so one clip is worth 6.7 accuracy points, and validation accuracies tie often). Also an artefact of only `P_09` being extracted; the split sizes change with the full data and with the evaluation protocol.
+- **Spatial dropout touches the trust channel.** At p = 0.2, during training about a fifth of trust values are zeroed, which the model may read as "landmark absent". The remaining values are scaled by 1/(1 − p) = 1.25, so during training trust also leaves [0, 1] (a detected face or hand reads 1.25). Coordinates zeroed by dropout look like the zero-means-missing convention too. This interaction is known and accepted.
+- **Capacity differs between temporal arms.** At the same width, the Transformer arm has about 3× the BiLSTM arm's temporal parameters (149k vs 50k).
+- **Regularisation differs between temporal arms.** The Transformer cell has dropout inside; a one-layer BiLSTM has none.
+- **Activations differ between spatial arms.** GCN uses ReLU, GAT uses ELU, each following its paper.
+
 ## 3. Next steps, in order
 
 1. **Re-run the notebook from §2b**; §7 is retired, so the run is 3 → 4 → 5 → 6 → 8 → 9. Check that `split_dataset/*.npz` has `X.shape[-1] == 300`, that trust values are in [0, 1] for real frames, and that `split_config.json` has the right `feature_dim`.
@@ -265,7 +291,7 @@ Padded frames are exactly 0 in all four channels. Trust is in [0, 1], with face 
    - trust-channel ablation: C_in=3 by dropping channel 3 in the Dataset.
 
    Also record cost: parameter count, FLOPs or multiply-accumulates, inference latency.
-6. **Statistical caution.** Use several seeds and report mean ± std. Paired tests run from the per-clip predictions: McNemar between configurations on the same clips, Wilcoxon over per-signer accuracies. The current 15-clip test split and single signer are artefacts of only `P_09` being extracted; re-check both after extraction.
+6. **Statistical caution.** Use several seeds and report mean ± std. Paired tests run from the per-clip predictions: McNemar between configurations on the same clips, Wilcoxon over per-signer accuracies. The current 15-clip test split and single signer are artefacts of only `P_09` being extracted; re-check both after extraction (see *Known limitations*).
 7. Housekeeping: update the README.
 
 Commit style used so far: `feat: …` subject lines, one feature per commit, tests in the same commit.
