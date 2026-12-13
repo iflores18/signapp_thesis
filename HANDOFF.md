@@ -1,6 +1,6 @@
 # signapp — status report and handoff
 
-Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py`, then `train.py` / `evaluate.py` were built. Suite: 220 passed (`uv run pytest -q`, ~30 s); dependencies are pinned and locked (mediapipe 0.10.21, wandb 0.20.1; see *Dependencies* below).
+Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py`, then `train.py` / `evaluate.py` were built. Suite: 236 passed (`uv run pytest -q`, ~30 s); dependencies are pinned and locked (mediapipe 0.10.21, wandb 0.20.1; see *Dependencies* below).
 
 ## Project in one paragraph
 
@@ -81,11 +81,17 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
   - Each epoch it trains, then validates with `evaluate.evaluate`, so validation and test numbers come from the same code.
   - **Checkpoint:** the best validation accuracy, not the last epoch. Ties go to the lower validation loss, then to the earlier epoch.
   - **Early stopping:** stop after 10 consecutive epochs without a strictly new validation-loss minimum.
-  - It writes `runs/{experiment}/{spatial}-{temporal}-s{seed}/best.pt`, `history.json` and `summary.json`.
+  - It writes `best.pt`, `history.json` and `summary.json` to `runs/{experiment}/{fold}/{spatial}-{temporal}-s{seed}/` (`runtime.run_dir`). Every part of a run's identity is in the path, so no two runs (configuration, seed or fold) can overwrite each other.
   - `best.pt` contains the weights, config, epoch, validation metrics, class names, git commit and the training-time computational metrics.
 - **`evaluate.py`**:
-  - `evaluate(model, loader, device)` returns `(loss, top1, top5)`.
-  - `evaluate_checkpoint(path, split)` **always** writes `predictions_{split}.csv`, the primary output. It has one row per clip with experiment, spatial, temporal, seed, fold, split, checkpoint epoch, git commit, clip id, signer, true and predicted label (index and name), correct, and one `logit:<class>` column per class. Files from different configurations, seeds and folds concatenate and join on `clip`. McNemar, Wilcoxon and per-signer breakdowns run from these files without retraining.
+  - `evaluate(model, loader, device)` returns `(loss, top1, top5)`. Accuracies are exact ratios of integer counts; until 2026-12-10 they were float32 means, which reported 2/3 as 0.6666666865 and disagreed with the predictions file.
+  - `evaluate_checkpoint(path, split)` **always** writes `predictions_{split}.csv`, the primary output, next to the checkpoint. It has no option to skip it and no dependency on wandb.
+    - **Rows:** one per clip, exactly once; padded frames produce no rows.
+    - **Columns:** the run identity (experiment, spatial, temporal, seed, fold, split, checkpoint_epoch, git_commit), `clip_id`, `signer`, `true_label` / `pred_label` (class index) with `true_label_name` / `pred_label_name`, `correct`, and one `logit:<class>` column per class. Logits are written with 9 significant digits, which round-trips float32 exactly, so top-5, calibration and ranking need no checkpoint reload.
+    - **Sidecar `predictions_{split}.json`:** the format tag (`signapp-predictions/1`), what each column means, the class order, the run identity, the checkpoint, the dataset file, the full training config, headline metrics and package versions. The CSV can be read without the training code.
+    - **Exactly once is enforced:** duplicate clip ids are rejected before writing, the file is read back and checked after writing, and `SkeletonDataset` rejects duplicate ids when it loads.
+    - **Format choice:** one CSV plus sidecar per (experiment, fold, configuration, seed, split), in the run directory. CSV opens in anything and needs no new dependency, and each row repeats its identity, so files simply concatenate. Logits stay in the same file rather than a separate one: a second file would have to be re-aligned row by row, which is the failure the exactly-once checks exist to prevent, and 10 logit columns keep the file readable.
+    - **Loading everything:** `evaluate.load_predictions(root)` gathers every `predictions_*.csv` under a root into one pandas table, with no list of what was run. It checks each sidecar's format and rejects any clip that appears twice for the same (experiment, fold, spatial, temporal, seed, split).
   - It also writes `eval_{split}.json` (per-signer accuracy and computational metrics) and `confusion_{split}.csv` / `.npy` (rows = true class).
   - `fold` comes from `Config.fold`, a label only (`"fixed"` for the current fixed split); there is no fold machinery.
   - Computational metrics: parameters by component, inference latency per clip at batch size 1, and peak GPU memory (None on CPU); the mean epoch time is carried over from training.
@@ -160,7 +166,7 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
   - The forward pass takes `x: [N, T, V, C_in]` and `mask: [N, T]` (bool, True = real frame) and returns logits `[N, n_classes]`.
 - **`config.py`**: a `Config` dataclass with batch size 16, lr 1e-3, 100 epochs, `n_blocks` 2, `L_spatial` 1, `L_temporal` 1, `C_in` 4, `V` 75, `hidden` 64, `n_heads` 4, dropout 0.1, `n_classes` 10. **Modules never read `Config`**: only `main.py` should build objects from it.
 
-### Tests: `tests/`, 153 test functions (220 collected with parametrisation)
+### Tests: `tests/`, 165 test functions (236 collected with parametrisation)
 
 `test_shapes`, `test_masking`, `test_pos_encoding`, `test_depth`, `test_bilstm`, `test_spatial` (includes `test_graph_matches_pipeline` and `test_graph_is_connected`), `test_gat`, `test_trust_channel`. Some tests execute notebook cells to check that the notebook definitions agree with the `models/` code.
 

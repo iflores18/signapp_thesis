@@ -113,6 +113,9 @@ class SkeletonDataset(Dataset):
         self.lengths = lengths.astype(np.int64)
         self.labels = y.astype(np.int64)
         self.clips: List[str] = [str(c) for c in clips]
+        if len(set(self.clips)) != len(self.clips):
+            dupes = sorted({c for c in self.clips if self.clips.count(c) > 1})
+            raise ValueError(f"{self.path.name}: clip ids appear more than once: {dupes}")
 
         # Paths are signer/label/clip. The label folder must name the stored
         # label: a mismatch means clips and y were written out of step.

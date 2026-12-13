@@ -46,6 +46,7 @@ from runtime import (
     parameter_counts,
     resolve_device,
     resolve_path,
+    run_dir as run_directory,
     save_checkpoint,
     seed_everything,
 )
@@ -172,7 +173,7 @@ def train(config: Config, logger=None) -> dict:
     """
     seed_everything(config.seed, config.deterministic)
     run = build_run(config)
-    run_dir = resolve_path(config.output_dir) / config.experiment / config.run_name
+    run_dir = run_directory(config)
     run_dir.mkdir(parents=True, exist_ok=True)
     checkpoint_path = run_dir / "best.pt"
     logger = logger or WandbLogger(config, run_dir)

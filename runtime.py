@@ -31,6 +31,17 @@ def resolve_path(path) -> Path:
     return path if path.is_absolute() else (REPO / path).resolve()
 
 
+def run_dir(config: Config) -> Path:
+    """Where one run's checkpoint, history and evaluation outputs live:
+
+        {output_dir}/{experiment}/{fold}/{spatial}-{temporal}-s{seed}/
+
+    Every component of a run's identity is in the path, so no two runs
+    (configuration, seed or fold) can overwrite each other's files.
+    """
+    return resolve_path(config.output_dir) / config.experiment / config.fold / config.run_name
+
+
 def resolve_device(name: str) -> torch.device:
     if name == "auto":
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")

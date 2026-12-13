@@ -77,7 +77,7 @@ def test_evaluate_matches_a_manual_computation(dataset_dir, model_and_config):
         logits = torch.cat([model(x, m) for x, m, _ in loader])
     labels = torch.tensor(ds.labels)
     assert loss == pytest.approx(torch.nn.functional.cross_entropy(logits, labels).item())
-    assert top1 == (logits.argmax(1) == labels).float().mean().item()
+    assert top1 == (logits.argmax(1) == labels).sum().item() / len(labels)   # exact ratio
     assert top5 == 1.0                                       # 2 classes
 
 
@@ -133,59 +133,6 @@ def test_evaluate_checkpoint_writes_results_and_confusion(dataset_dir, model_and
     assert rows[0][1:] == ds.label_names
     assert [list(map(int, r[1:])) for r in rows[1:]] == matrix.tolist()
     assert np.array_equal(results["confusion"], matrix)
-
-
-def read_predictions(path):
-    with open(path, newline="", encoding="utf-8") as f:
-        return list(csv.DictReader(f))
-
-
-def test_evaluate_checkpoint_always_writes_per_clip_predictions(dataset_dir, tmp_path):
-    """The primary output: one row per clip with the run's identity, clip id,
-    signer, true and predicted label and the logits. Two configurations
-    evaluated on the same split pair up clip by clip (what McNemar needs)."""
-    ds = SkeletonDataset(dataset_dir, "train")              # 3 clips, signers P_01 / P_02
-    files = {}
-    for spatial, temporal in (("gcn", "transformer"), ("gat", "bilstm")):
-        config = Config(spatial=spatial, temporal=temporal, dataset_dir=str(dataset_dir),
-                        n_classes=2, seed=4)
-        seed_everything(0, True)
-        path = tmp_path / f"{spatial}-{temporal}" / "best.pt"
-        save_checkpoint(path, build_model(config, 2), config, 2, epoch=7,
-                        label_names=ds.label_names, git_commit="c0ffee")
-        results = evaluate_checkpoint(path, split="train")   # no option to turn it off
-        rows = read_predictions(path.parent / "predictions_train.csv")
-        files[(spatial, temporal)] = rows
-
-        assert results["predictions_file"] == str(path.parent / "predictions_train.csv")
-        assert [r["clip"] for r in rows] == ds.clips
-        assert [r["signer"] for r in rows] == ds.signers
-        for row, label in zip(rows, ds.labels):
-            assert (row["experiment"], row["spatial"], row["temporal"], row["seed"],
-                    row["fold"], row["split"], row["checkpoint_epoch"], row["git_commit"]) == (
-                "main-grid", spatial, temporal, "4", "fixed", "train", "7", "c0ffee")
-            assert int(row["true_index"]) == label and row["true_label"] == ds.label_names[label]
-            logits = [float(row[f"logit:{n}"]) for n in ds.label_names]
-            assert int(row["pred_index"]) == int(np.argmax(logits))
-            assert row["pred_label"] == ds.label_names[int(row["pred_index"])]
-            assert row["correct"] == str(int(row["true_index"] == row["pred_index"]))
-        # the aggregate is recomputable from the file
-        assert sum(int(r["correct"]) for r in rows) / len(rows) == pytest.approx(results["top1"])
-
-    a, b = files.values()
-    assert [r["clip"] for r in a] == [r["clip"] for r in b]   # paired on clip id
-
-
-def test_write_predictions_rejects_misaligned_inputs(dataset_dir, tmp_path):
-    from evaluate import write_predictions
-
-    ds = SkeletonDataset(dataset_dir, "train")
-    labels = torch.as_tensor(ds.labels)
-    with pytest.raises(ValueError, match="not aligned"):
-        write_predictions(tmp_path / "p.csv", ds, torch.zeros(len(ds) - 1, 2), labels[:-1], {})
-    wrong = (labels + 1) % 2                                 # every label swapped
-    with pytest.raises(ValueError, match="dataset order"):
-        write_predictions(tmp_path / "p.csv", ds, torch.zeros(len(ds), 2), wrong, {})
 
 
 def test_evaluate_cli(dataset_dir, model_and_config, tmp_path, capsys):

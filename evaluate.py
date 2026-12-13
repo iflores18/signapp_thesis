@@ -5,14 +5,18 @@ during training and a test number afterwards come from the same code.
 
 Command line:
 
-    python evaluate.py runs/main-grid/gcn-transformer-s0/best.pt --split test
+    python evaluate.py runs/main-grid/fixed/gcn-transformer-s0/best.pt --split test
 
 writes, next to the checkpoint (or to --out-dir):
 
     predictions_{split}.csv       one row per clip: run identity (experiment,
-                                  spatial, temporal, seed, fold), clip id,
-                                  signer, true and predicted label, and the
-                                  logit of every class
+                                  spatial, temporal, seed, fold, split,
+                                  checkpoint epoch, git commit), clip id,
+                                  signer, true and predicted label as index
+                                  and name, correct, and the logit of every
+                                  class
+    predictions_{split}.json      sidecar: format, column meanings, class
+                                  order, run identity, checkpoint, dataset
     eval_{split}.json             top-1, top-5, loss, per-signer accuracy and
                                   the computational metrics
     confusion_{split}.csv / .npy  confusion matrix, rows = true class,
@@ -22,6 +26,12 @@ The per-clip predictions are the primary output and are always written. Every
 aggregate above can be recomputed from them, and so can what the aggregates
 cannot give: paired tests between configurations on the same clips (McNemar),
 per-signer comparisons (Wilcoxon), any breakdown -- all without retraining.
+
+Layout: runs live at {output_dir}/{experiment}/{fold}/{spatial}-{temporal}-s{seed}/
+(runtime.run_dir), so each (experiment, fold, configuration, seed) has its own
+prediction files. `load_predictions(root)` gathers every file under a root into
+one table, without being told what was run, and rejects any clip that appears
+twice for the same run.
 """
 
 import argparse
@@ -60,7 +70,10 @@ def topk_accuracy(logits: torch.Tensor, labels: torch.Tensor, k: int) -> float:
     at the number of classes."""
     k = min(k, logits.shape[1])
     hits = (logits.topk(k, dim=1).indices == labels[:, None]).any(dim=1)
-    return hits.float().mean().item()
+    # An exact ratio of integer counts. A float32 mean would round (2/3 came
+    # out as 0.6666666865), so the reported number would disagree with the
+    # same accuracy recomputed from the predictions file.
+    return int(hits.sum().item()) / len(hits)
 
 
 def evaluate(model, loader, device):
@@ -141,26 +154,59 @@ def evaluate_split(model, dataset: SkeletonDataset, device, batch_size: int) -> 
     }
 
 
+PREDICTIONS_FORMAT = "signapp-predictions/1"
 PREDICTION_ID_COLUMNS = ("experiment", "spatial", "temporal", "seed", "fold", "split",
                          "checkpoint_epoch", "git_commit")
-PREDICTION_COLUMNS = ("clip", "signer", "true_index", "true_label", "pred_index",
-                      "pred_label", "correct")
+PREDICTION_COLUMNS = ("clip_id", "signer", "true_label", "true_label_name", "pred_label",
+                      "pred_label_name", "correct")
+# The key under which every clip appears exactly once across all prediction files.
+PREDICTION_KEY = ("experiment", "fold", "spatial", "temporal", "seed", "split", "clip_id")
+
+COLUMN_DESCRIPTIONS = {
+    "experiment": "experiment name (Config.experiment); groups runs that belong together",
+    "spatial": "spatial cell of the configuration: gcn or gat",
+    "temporal": "temporal cell of the configuration: transformer or bilstm",
+    "seed": "random seed of the training run",
+    "fold": "which data split / held-out fold produced this run (Config.fold)",
+    "split": "which split of that fold was evaluated: train, val or test",
+    "checkpoint_epoch": "training epoch of the evaluated checkpoint (best validation accuracy)",
+    "git_commit": "commit of the code that trained the checkpoint",
+    "clip_id": "clip path signer/label/clip as stored by pipeline section 6, e.g. P_09/a_veces/a_veces09_10",
+    "signer": "signer id, the first component of clip_id",
+    "true_label": "true class index into label_names",
+    "true_label_name": "true class name",
+    "pred_label": "predicted class index (argmax of the logits) into label_names",
+    "pred_label_name": "predicted class name",
+    "correct": "1 if pred_label == true_label, else 0",
+    "logit:<class>": "the model's logit for that class, before softmax; softmax over these columns gives the probabilities",
+}
 
 
 def write_predictions(path, dataset: SkeletonDataset, logits: torch.Tensor,
-                      labels: torch.Tensor, run: dict) -> None:
-    """One CSV row per clip, in dataset order.
+                      labels: torch.Tensor, run: dict, metadata: dict | None = None) -> None:
+    """One CSV row per clip, plus a JSON sidecar that describes the file.
 
-    `run` gives the identity columns (PREDICTION_ID_COLUMNS), repeated on every
-    row so files from different configurations, seeds and folds can simply be
-    concatenated and joined on `clip`. Then the clip id, its signer, the true
-    and predicted class (index and name), whether it was correct, and one
-    `logit:<class>` column per class.
+    The CSV (`path`) holds, per clip in dataset order: the identity columns
+    (PREDICTION_ID_COLUMNS, from `run`, repeated on every row so files from
+    different configurations, seeds and folds concatenate without context),
+    the clip id, its signer, the true and predicted class as index and name,
+    whether it was correct, and one `logit:<class>` column per class. Logits
+    are written with 9 significant digits, which round-trips float32 exactly.
+
+    The sidecar (`path` with a .json suffix) records the format, what each
+    column means, the class order, the run identity and `metadata` (checkpoint,
+    dataset, versions), so the CSV can be read without the training code.
+
+    Every clip must appear exactly once: this is checked before writing and
+    again by reading the file back.
     """
     if not (len(dataset) == len(logits) == len(labels)):
         raise ValueError("predictions are not aligned with the dataset")
     if not torch.equal(labels, torch.as_tensor(dataset.labels)):
         raise ValueError("labels are not in dataset order")
+    if len(set(dataset.clips)) != len(dataset.clips):
+        raise ValueError("duplicate clip ids in the dataset")
+    path = Path(path)
     names = dataset.label_names
     predicted = logits.argmax(dim=1)
     with open(path, "w", newline="", encoding="utf-8") as f:
@@ -171,7 +217,66 @@ def write_predictions(path, dataset: SkeletonDataset, logits: torch.Tensor,
         for i, clip in enumerate(dataset.clips):
             t, p = int(labels[i]), int(predicted[i])
             writer.writerow([*ids, clip, dataset.signers[i], t, names[t], p, names[p],
-                             int(t == p), *(f"{v:.6g}" for v in logits[i].tolist())])
+                             int(t == p), *(f"{v:.9g}" for v in logits[i].tolist())])
+
+    sidecar = {
+        "format": PREDICTIONS_FORMAT,
+        "description": ("Per-clip predictions of one trained model on one split: one row per "
+                        "clip, exactly once. Each row carries the run identity, so files from "
+                        "many runs can be concatenated; PREDICTION key columns: "
+                        + ", ".join(PREDICTION_KEY) + "."),
+        "csv_file": path.name,
+        "n_rows": len(dataset),
+        "columns": COLUMN_DESCRIPTIONS,
+        "label_names": names,
+        "run": {c: run.get(c) for c in PREDICTION_ID_COLUMNS},
+        **(metadata or {}),
+    }
+    path.with_suffix(".json").write_text(json.dumps(sidecar, indent=2), encoding="utf-8")
+    _verify_written(path, dataset)
+
+
+def _verify_written(path: Path, dataset: SkeletonDataset) -> None:
+    """Read the file back: one row per clip, exactly once, the dataset's clips."""
+    with open(path, newline="", encoding="utf-8") as f:
+        written = [row["clip_id"] for row in csv.DictReader(f)]
+    if len(written) != len(dataset) or len(set(written)) != len(written):
+        raise RuntimeError(f"{path.name}: {len(written)} rows for {len(dataset)} clips, "
+                           f"{len(written) - len(set(written))} duplicated")
+    if written != list(dataset.clips):
+        raise RuntimeError(f"{path.name}: clip ids differ from the dataset's")
+
+
+def load_predictions(root, split: str | None = None):
+    """Every predictions file under `root`, as one pandas DataFrame.
+
+    Finds `predictions_*.csv` at any depth, so the caller needs no list of
+    what was run. Each file must have its JSON sidecar with the expected
+    format. Adds a `source` column. Raises if any clip appears more than once
+    for the same PREDICTION_KEY across files -- a duplicated run would
+    silently double-count it.
+    """
+    import pandas as pd
+
+    frames = []
+    for path in sorted(Path(root).rglob("predictions_*.csv")):
+        sidecar = path.with_suffix(".json")
+        if not sidecar.exists():
+            raise ValueError(f"{path} has no sidecar {sidecar.name}")
+        if json.loads(sidecar.read_text(encoding="utf-8")).get("format") != PREDICTIONS_FORMAT:
+            raise ValueError(f"{sidecar} is not a {PREDICTIONS_FORMAT} file")
+        frame = pd.read_csv(path, dtype={"fold": str, "experiment": str, "git_commit": str})
+        frames.append(frame.assign(source=str(path)))
+    if not frames:
+        raise FileNotFoundError(f"no predictions_*.csv under {root}")
+    table = pd.concat(frames, ignore_index=True)
+    if split is not None:
+        table = table[table["split"] == split].reset_index(drop=True)
+    duplicated = table.duplicated(list(PREDICTION_KEY), keep=False)
+    if duplicated.any():
+        raise ValueError(f"{int(duplicated.sum())} rows repeat a clip for the same run; "
+                         f"files: {sorted(table.loc[duplicated, 'source'].unique())}")
+    return table
 
 
 def evaluate_checkpoint(checkpoint_path, split: str = "test", dataset_dir=None,
@@ -218,6 +323,14 @@ def evaluate_checkpoint(checkpoint_path, split: str = "test", dataset_dir=None,
         "temporal": config["temporal"], "seed": config["seed"], "fold": config.get("fold", Config.fold),
         "split": split, "checkpoint_epoch": checkpoint["epoch"],
         "git_commit": checkpoint.get("git_commit"),
+    }, metadata={
+        "checkpoint": str(checkpoint_path),
+        "dataset_file": str(dataset.path),
+        "training_config": config,
+        "metrics": {"top1": results["top1"], f"top{TOP_K}": results[f"top{TOP_K}"],
+                    "loss": results["loss"]},
+        "written_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "versions": {"torch": torch.__version__, "numpy": np.__version__},
     })
     results["predictions_file"] = str(predictions_path)
     np.save(out_dir / f"confusion_{split}.npy", confusion_counts)
