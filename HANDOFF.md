@@ -1,6 +1,6 @@
 # signapp — status report and handoff
 
-Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py`, then `train.py` / `evaluate.py` were built. Suite: 236 passed (`uv run pytest -q`, ~30 s); dependencies are pinned and locked (mediapipe 0.10.21, wandb 0.20.1; see *Dependencies* below).
+Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py`, then `train.py` / `evaluate.py` were built. Suite: 237 passed (`uv run pytest -q`, ~30 s); dependencies are pinned and locked (mediapipe 0.10.21, wandb 0.20.1; see *Dependencies* below).
 
 ## Project in one paragraph
 
@@ -166,7 +166,7 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
   - The forward pass takes `x: [N, T, V, C_in]` and `mask: [N, T]` (bool, True = real frame) and returns logits `[N, n_classes]`.
 - **`config.py`**: a `Config` dataclass with batch size 16, lr 1e-3, 100 epochs, `n_blocks` 2, `L_spatial` 1, `L_temporal` 1, `C_in` 4, `V` 75, `hidden` 64, `n_heads` 4, dropout 0.1, `n_classes` 10. **Modules never read `Config`**: only `main.py` should build objects from it.
 
-### Tests: `tests/`, 165 test functions (236 collected with parametrisation)
+### Tests: `tests/`, 166 test functions (237 collected with parametrisation)
 
 `test_shapes`, `test_masking`, `test_pos_encoding`, `test_depth`, `test_bilstm`, `test_spatial` (includes `test_graph_matches_pipeline` and `test_graph_is_connected`), `test_gat`, `test_trust_channel`. Some tests execute notebook cells to check that the notebook definitions agree with the `models/` code.
 
@@ -278,6 +278,19 @@ Padded frames are exactly 0 in all four channels. Trust is in [0, 1], with face 
   - `test_spatial_cells_have_no_default_dropout`;
   - spatial dropout is part of the cross-configuration fingerprint.
 
+## The full dataset: `videos_dataset` (analysed 2026-12-13)
+
+`C:\Users\isabe\signapp\videos_dataset` holds 2,263 clips from 26 signers and 10 glosses. `dataset_analysis.ipynb` (in the repo, re-run after any dataset change) has the numbers, and a dated findings cell for the thesis. In short:
+- **Coverage:** every gloss has 24–26 signers, so leave-one-signer-out is safe at the class level.
+- **Clips per signer:** 9–115, median 100.
+- **Class balance:** max/min ratio 1.17.
+- **Signer numbers:** they run P_01–P_34; the 8 absent numbers are participants who never recorded.
+
+Decisions recorded there:
+- **Rotation is applied when extracting frames.** 445 clips carry 180° rotation metadata that OpenCV ignores by default, and MediaPipe silently returns inverted skeletons for upside-down frames. §1 of `data_pipeline.ipynb` now sets `CAP_PROP_ORIENTATION_AUTO` and raises if the backend cannot apply it. Verified on real clips: rotated clips are extracted upright (43 of 43 frames, against 0 of 43 before), and unrotated ones are unchanged. Guarded by `tests/test_pipeline_notebook.py`.
+- **Recording-device variety is kept on purpose** (decided 2026-12-13). Resolutions run from 480×360 to 4K, and aspect ratios from 4:3 to 21:9. §5's normalisation leaves y scaled by W/H, and this was measured on padded P_09 frames: the same face is 0.81 / 1.08 / 1.42 shoulder widths tall at 4:3 / 16:9 / 21:9. Since the deployed model must work on many phones, it should be indifferent to camera shape, so the variation stays in the training data.
+- **Frame rate varies on purpose** (15–60 fps). Signing speed varies anyway.
+
 ## Known limitations (for the thesis)
 
 - **Pending re-check after extraction:** **one signer** (`P_09`). This reflects only `P_09` being extracted, not the dataset, which has 26 signers. Re-check after extraction; do not carry it into the thesis as is.
@@ -289,7 +302,7 @@ Padded frames are exactly 0 in all four channels. Trust is in [0, 1], with face 
 
 ## 3. Next steps, in order
 
-1. **Re-run the notebook from §2b**; §7 is retired, so the run is 3 → 4 → 5 → 6 → 8 → 9. Check that `split_dataset/*.npz` has `X.shape[-1] == 300`, that trust values are in [0, 1] for real frames, and that `split_config.json` has the right `feature_dim`.
+1. **Run the full extraction:** point `DIR_VIDEOS` at `videos_dataset` and run the notebook **from §1**. Only P_09 has frames so far, and §1 now applies rotation. Estimate: at least 4.8 h of MediaPipe for 189,738 frames, so plan for overnight. §7 is retired, so the run is 1 → 2a → 2b → 3 → 4 → 5 → 6 → 8 → 9. Check that `split_dataset/*.npz` has `X.shape[-1] == 300`, that trust values are in [0, 1] for real frames, and that `split_config.json` has the right `feature_dim`.
 2. ~~Write `data.py`~~ **Done 2026-12-10** (see *Data loading* above). `tests/test_data.py` covers:
    - the exact mask;
    - padding that is zero in all four channels;
