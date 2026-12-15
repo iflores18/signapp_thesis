@@ -1,6 +1,6 @@
 # signapp — status report and handoff
 
-Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py`, then `train.py` / `evaluate.py` were built. Suite: 237 passed (`uv run pytest -q`, ~30 s); dependencies are pinned and locked (mediapipe 0.10.21, wandb 0.20.1; see *Dependencies* below).
+Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py`, then `train.py` / `evaluate.py` were built. Suite: 243 passed (`uv run pytest -q`, ~30 s); dependencies are pinned and locked (mediapipe 0.10.21, wandb 0.20.1; see *Dependencies* below).
 
 ## Project in one paragraph
 
@@ -166,7 +166,7 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
   - The forward pass takes `x: [N, T, V, C_in]` and `mask: [N, T]` (bool, True = real frame) and returns logits `[N, n_classes]`.
 - **`config.py`**: a `Config` dataclass with batch size 16, lr 1e-3, 100 epochs, `n_blocks` 2, `L_spatial` 1, `L_temporal` 1, `C_in` 4, `V` 75, `hidden` 64, `n_heads` 4, dropout 0.1, `n_classes` 10. **Modules never read `Config`**: only `main.py` should build objects from it.
 
-### Tests: `tests/`, 166 test functions (237 collected with parametrisation)
+### Tests: `tests/`, 172 test functions (243 collected with parametrisation)
 
 `test_shapes`, `test_masking`, `test_pos_encoding`, `test_depth`, `test_bilstm`, `test_spatial` (includes `test_graph_matches_pipeline` and `test_graph_is_connected`), `test_gat`, `test_trust_channel`. Some tests execute notebook cells to check that the notebook definitions agree with the `models/` code.
 
@@ -302,7 +302,9 @@ Decisions recorded there:
 
 ## 3. Next steps, in order
 
-1. **Run the full extraction:** point `DIR_VIDEOS` at `videos_dataset` and run the notebook **from §1**. Only P_09 has frames so far, and §1 now applies rotation. Estimate: at least 4.8 h of MediaPipe for 189,738 frames, so plan for overnight. §7 is retired, so the run is 1 → 2a → 2b → 3 → 4 → 5 → 6 → 8 → 9. Check that `split_dataset/*.npz` has `X.shape[-1] == 300`, that trust values are in [0, 1] for real frames, and that `split_config.json` has the right `feature_dim`.
+1. **Run the full extraction:** run the notebook **from §1**. `DIR_VIDEOS` already points at `videos_dataset`, and §1 applies rotation.
+   - **Estimate:** about 5–6 h. MediaPipe measured 17 / 14 / 13 frames/s on this machine for 480p / 1080p / 4K frames, so about 3.5 h for 189,738 frames, plus about 1.5–2 h for §1.
+   - **Resumable:** §1 and §2b write a completion marker per clip (`_frames_done.json`, `_keypoints_done.json`) after the clip's last file. If interrupted, simply re-run: finished clips are skipped, and interrupted or stale ones are cleared and redone. P_09's existing frames and old 237-value keypoints have no markers, so they are redone too. §7 is retired, so the run is 1 → 2a → 2b → 3 → 4 → 5 → 6 → 8 → 9. Check that `split_dataset/*.npz` has `X.shape[-1] == 300`, that trust values are in [0, 1] for real frames, and that `split_config.json` has the right `feature_dim`.
 2. ~~Write `data.py`~~ **Done 2026-12-10** (see *Data loading* above). `tests/test_data.py` covers:
    - the exact mask;
    - padding that is zero in all four channels;
