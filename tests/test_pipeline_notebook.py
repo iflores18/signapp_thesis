@@ -150,6 +150,38 @@ def test_section_2b_redoes_keypoints_when_frames_were_re_extracted(dirs, section
     assert len(list(clip_dir(dirs["DIR_KEYPOINTS"]).glob("*.npy"))) == 3
 
 
+def test_non_ascii_clip_names_are_extracted(dirs, section_2a):
+    """"Buenos días.mov" (a combining accent) lost every frame: cv2.imwrite
+    and cv2.imread silently fail on non-ASCII paths on Windows. Both sections
+    must handle such a name end to end."""
+    name = "Buenos días"
+    write_video(dirs["DIR_VIDEOS"] / "P_32" / "buenos_dias" / f"{name}.mp4", 3, seed=5)
+    run_section_1(dirs)
+    frames = clip_dir(dirs["DIR_FRAMES"], "P_32", "buenos_dias", name)
+    assert len(list(frames.glob("*.jpg"))) == 3
+    run_section_2b(dirs, section_2a)
+    keypoints = clip_dir(dirs["DIR_KEYPOINTS"], "P_32", "buenos_dias", name)
+    assert len(list(keypoints.glob("*.npy"))) == 3
+    assert (keypoints / KEYPOINTS_DONE).exists()
+
+
+def test_a_marker_over_missing_files_is_redone(dirs, section_2a):
+    """The failure that hid the lost clip: a completion marker with no frames
+    behind it. Both sections must check the files, not just the marker."""
+    run_section_1(dirs)
+    run_section_2b(dirs, section_2a)
+    frames = clip_dir(dirs["DIR_FRAMES"])
+    for jpg in frames.glob("*.jpg"):
+        jpg.unlink()                                      # marker stays, frames gone
+    assert run_section_1(dirs) == 1
+    assert len(list(frames.glob("*.jpg"))) == 4
+
+    keypoints = clip_dir(dirs["DIR_KEYPOINTS"])
+    next(keypoints.glob("*.npy")).unlink()                # marker stays, one file gone
+    assert run_section_2b(dirs, section_2a) == 1
+    assert len(list(keypoints.glob("*.npy"))) == 4
+
+
 def test_section_2b_refuses_half_extracted_frames(dirs, section_2a):
     run_section_1(dirs)
     (clip_dir(dirs["DIR_FRAMES"]) / FRAMES_DONE).unlink()

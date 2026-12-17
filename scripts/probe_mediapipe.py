@@ -58,7 +58,9 @@ def probe(frames_dir: Path, out_prefix: Path, n_clips: int, per_clip: int) -> No
 
     with mp.solutions.holistic.Holistic(static_image_mode=True) as holistic:
         for i, path in enumerate(frames):
-            image = cv2.cvtColor(cv2.imread(str(path)), cv2.COLOR_BGR2RGB)
+            # np.fromfile + imdecode: cv2.imread fails on non-ASCII paths on Windows
+            image = cv2.cvtColor(cv2.imdecode(np.fromfile(path, dtype=np.uint8), cv2.IMREAD_COLOR),
+                                 cv2.COLOR_BGR2RGB)
             results = holistic.process(image)
             for block in BLOCKS:
                 lms = getattr(results, f"{block}_landmarks")
