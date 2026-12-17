@@ -141,7 +141,18 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
   - **Hands differ slightly,** from mediapipe's hand model: mean |Δ| 1e-5, max 5.7e-3 in normalised coordinates (left), max 1.3e-4 (right). Detection is identical: the same 128 left-hand and 103 right-hand frames.
 - **Re-run the probe** (`probe` and then `compare`) whenever the mediapipe version changes.
 
-**When training moves to a Linux GPU machine:** split the dependencies into two uv groups declared as conflicting, one for extraction (mediapipe, protobuf < 5) and one for training (torch, wandb with current protobuf). There, mediapipe is dead weight and the protobuf cap pointless. Not needed while everything runs on one machine.
+**Training on the GPU computer (Windows, RTX 50-series).** Set up 2026-12-15.
+- **The torch build:** PyPI only ships CPU-only torch for Windows, so `pyproject.toml` takes torch from PyTorch's CUDA 13.0 index on Windows (`[tool.uv.sources]`, `pytorch-cu130`), locked as **torch 2.14.1+cu130**. RTX 50-series (Blackwell) cards need CUDA ≥ 12.8; cu130 is the build PyTorch publishes for this version, and it needs an **NVIDIA driver ≥ 580**. Linux keeps PyPI's torch 2.14.0, which bundles CUDA.
+- **This machine is affected too:** the next `uv sync` / `uv run` here also installs the CUDA build, a 1.9 GB download. It runs fine on a CPU.
+- **Setup on the GPU computer:**
+  - clone the repo, including `.git`;
+  - copy `split_dataset/` next to it (training reads only `{split}.npz` and `split_config.json`);
+  - run `uv sync`;
+  - check `uv run python -c "import torch; print(torch.cuda.is_available())"` prints `True`;
+  - run `wandb login`, or train with `--wandb-mode offline`;
+  - run `uv run pytest -q`.
+- **Untested on CUDA:** `deterministic=True`. If a run stops with an error about a missing deterministic implementation, that is a decision to make, not a bug.
+- **Splitting the dependencies is still possible:** if training ever moves to a machine where mediapipe is unwanted, split them into two conflicting uv groups (extraction and training). Not needed now: mediapipe 0.10.21 installs on Windows and Linux.
 
 ### Models: `models/`
 

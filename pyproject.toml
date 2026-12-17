@@ -21,3 +21,16 @@ dev = [
     "ipykernel>=7.3.0",
     "torch-geometric>=2.8.0.post1",
 ]
+
+# PyTorch with CUDA on Windows. PyPI only ships CPU-only torch wheels for
+# Windows, so torch comes from PyTorch's own CUDA 13.0 index there. cu130 is
+# required for the training computer's RTX 50-series (Blackwell) GPU and needs
+# an NVIDIA driver >= 580; the CUDA build also runs on machines without a GPU.
+# Linux keeps PyPI's torch, which already bundles CUDA.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'win32'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true
