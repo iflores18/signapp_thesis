@@ -144,13 +144,42 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
 **Training on the GPU computer (Windows, RTX 50-series).** Set up 2026-12-15.
 - **The torch build:** PyPI only ships CPU-only torch for Windows, so `pyproject.toml` takes torch from PyTorch's CUDA 13.0 index on Windows (`[tool.uv.sources]`, `pytorch-cu130`), locked as **torch 2.14.1+cu130**. RTX 50-series (Blackwell) cards need CUDA ≥ 12.8; cu130 is the build PyTorch publishes for this version, and it needs an **NVIDIA driver ≥ 580**. Linux keeps PyPI's torch 2.14.0, which bundles CUDA.
 - **This machine is affected too:** the next `uv sync` / `uv run` here also installs the CUDA build, a 1.9 GB download. It runs fine on a CPU.
-- **Setup on the GPU computer:**
-  - clone the repo, including `.git`;
-  - copy `split_dataset/` next to it (training reads only `{split}.npz` and `split_config.json`);
-  - run `uv sync`;
-  - check `uv run python -c "import torch; print(torch.cuda.is_available())"` prints `True`;
-  - run `wandb login`, or train with `--wandb-mode offline`;
-  - run `uv run pytest -q`.
+- **Setup on the GPU computer, step by step:**
+  1. **On the extraction computer**, copy the four training files from `C:\Users\isabe\signapp\split_dataset\` (about 160 MB, not in git): `train.npz`, `val.npz`, `test.npz`, `split_config.json`. Nothing else in that folder is needed (`splits.csv` is only a record of the split).
+  2. **Check the driver:** `nvidia-smi` must show driver version 580 or newer; otherwise update it from NVIDIA.
+  3. **Install Git and uv**, then reopen PowerShell:
+     ```powershell
+     winget install Git.Git astral-sh.uv
+     ```
+  4. **Clone the branch:**
+     ```powershell
+     mkdir C:\Users\<you>\signapp
+     cd C:\Users\<you>\signapp
+     git clone -b test/audit-gaps https://github.com/iflores18/signapp_thesis.git signapp
+     ```
+  5. **Place the data** in `C:\Users\<you>\signapp\split_dataset\`, next to the `signapp` folder, not inside it: `Config.dataset_dir` is `../split_dataset`, relative to the folder you run from (`--dataset-dir` overrides it).
+  6. **Install the environment** (torch is about 2 GB):
+     ```powershell
+     cd signapp
+     uv sync
+     ```
+  7. **Check the GPU** — should print `True` and the card's name:
+     ```powershell
+     uv run python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+     ```
+  8. **Run the tests:** `uv run pytest -q`, all should pass.
+  9. **wandb:** `uv run wandb login` (API key from wandb.ai/authorize), or add `--wandb-mode offline` to the training command.
+  10. **Train one arm:**
+      ```powershell
+      uv run python main.py --spatial gcn --temporal transformer --seed 0
+      ```
+      Or all four arms (`--spatial` is `gcn`/`gat`, `--temporal` is `transformer`/`bilstm`):
+      ```powershell
+      foreach ($s in "gcn","gat") { foreach ($t in "transformer","bilstm") { uv run python main.py --spatial $s --temporal $t --seed 0 } }
+      ```
+      Each run writes its checkpoint and per-clip predictions to `runs\<experiment>\fixed\<spatial>-<temporal>-s<seed>\`.
+  11. **Later code changes:** `git pull`, then `uv sync`.
+- **CPU and GPU runs differ slightly:** the same seed gives slightly different numbers on CPU and GPU, because their floating-point arithmetic differs. Compare arms only within one device.
 - **Untested on CUDA:** `deterministic=True`. If a run stops with an error about a missing deterministic implementation, that is a decision to make, not a bug.
 - **Splitting the dependencies is still possible:** if training ever moves to a machine where mediapipe is unwanted, split them into two conflicting uv groups (extraction and training). Not needed now: mediapipe 0.10.21 installs on Windows and Linux.
 
