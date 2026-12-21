@@ -16,6 +16,7 @@ import pytest
 import torch
 
 from config import Config
+from folds import build_folds
 from data import SkeletonDataset, collate_fn
 from evaluate import (
     COLUMN_DESCRIPTIONS,
@@ -28,7 +29,7 @@ from evaluate import (
     write_predictions,
 )
 from runtime import build_model, run_dir, save_checkpoint, seed_everything
-from tests.notebook_helpers import write_split_dataset
+from tests.notebook_helpers import DEFAULT_SPEC, write_split_dataset
 
 SPLITS = ("train", "val", "test")
 
@@ -40,10 +41,11 @@ def dataset_dir(pipeline, tmp_path_factory):
 
 
 def make_checkpoint(dataset_dir, root, spatial="gcn", temporal="transformer", seed=4,
-                    fold="fixed", epoch=7):
+                    fold="fixed", epoch=7, folds_file=None):
     """A checkpoint saved where training would save it (runtime.run_dir)."""
     config = Config(spatial=spatial, temporal=temporal, dataset_dir=str(dataset_dir),
-                    output_dir=str(root), n_classes=2, seed=seed, fold=fold)
+                    output_dir=str(root), n_classes=2, seed=seed, fold=fold,
+                    **({"folds_file": str(folds_file)} if folds_file else {}))
     seed_everything(seed, True)
     path = run_dir(config) / "best.pt"
     label_names = SkeletonDataset(dataset_dir, "train").label_names
@@ -165,14 +167,22 @@ def test_two_configurations_write_distinguishable_files(dataset_dir, tmp_path):
 
 def test_folds_and_seeds_do_not_overwrite_each_other(dataset_dir, tmp_path):
     """Same configuration, different fold or seed: separate directories."""
-    paths = [make_checkpoint(dataset_dir, tmp_path, fold=f, seed=s)[0]
-             for f, s in (("signer-01", 0), ("signer-02", 0), ("signer-01", 1))]
+    train_set = SkeletonDataset(dataset_dir, "train")
+    folds = build_folds(train_set.signers, train_set.labels, train_set.label_names, n_folds=2)
+    folds_file = tmp_path / "folds.json"
+    folds_file.write_text(json.dumps(folds), encoding="utf-8")
+    paths = [make_checkpoint(dataset_dir, tmp_path, fold=f, seed=s, folds_file=folds_file)[0]
+             for f, s in (("0", 0), ("1", 0), ("0", 1))]
     for p in paths:
         evaluate_checkpoint(p, split="val")
     assert len({p.parent for p in paths}) == 3
     table = load_predictions(tmp_path)
-    assert table.groupby(["fold", "seed"]).size().to_dict() == {
-        ("signer-01", 0): 1, ("signer-02", 0): 1, ("signer-01", 1): 1}
+    # Each run's rows are exactly its fold's validation clips, pooled from all files.
+    every_clip = [c for c, _, _ in DEFAULT_SPEC]
+    expected = {(f, s): sorted(c for c in every_clip
+                               if c.split("/")[0] in folds["folds"][f]["val"])
+                for f, s in (("0", 0), ("1", 0), ("0", 1))}
+    assert table.groupby(["fold", "seed"])["clip_id"].apply(sorted).to_dict() == expected
 
 
 def test_run_directory_contains_every_identity_component(tmp_path):

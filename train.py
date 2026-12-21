@@ -36,6 +36,7 @@ from torch.utils.data import DataLoader
 
 from config import Config
 from data import SkeletonDataset, collate_fn
+from folds import file_sha256
 from evaluate import evaluate
 from models.graph import N_NODES
 from runtime import (
@@ -78,8 +79,11 @@ def build_run(config: Config) -> SimpleNamespace:
     reproducible."""
     device = resolve_device(config.device)
     dataset_dir = resolve_path(config.dataset_dir)
-    train_set = SkeletonDataset(dataset_dir, "train")
-    val_set = SkeletonDataset(dataset_dir, "val")
+    folds_file = resolve_path(config.folds_file)
+    train_set = SkeletonDataset(dataset_dir, "train", config.fold, folds_file)
+    val_set = SkeletonDataset(dataset_dir, "val", config.fold, folds_file)
+    if set(train_set.signers) & set(val_set.signers) and config.fold != "fixed":
+        raise ValueError(f"fold {config.fold}: a signer is in both train and val")
 
     n_classes = len(train_set.label_names)
     if config.n_classes != n_classes:
@@ -139,7 +143,9 @@ class WandbLogger:
     "{experiment}/{spatial}-{temporal}", so the seeds of one configuration
     aggregate in the UI and the four groups sit side by side. job_type is the
     experiment, and the tags carry the experiment and both cell names for
-    filtering. The run name is "{spatial}-{temporal}-s{seed}".
+    filtering. The run name is "{spatial}-{temporal}-s{seed}", prefixed with
+    "f{fold}-" for a cross-validation fold, and the fold is a tag too, so one
+    group holds every fold and seed of a configuration.
     """
 
     def __init__(self, config: Config, run_dir: Path):
@@ -152,7 +158,8 @@ class WandbLogger:
         self.run = wandb.init(
             project=c.wandb_project, mode=c.wandb_mode, dir=str(self.run_dir),
             group=f"{c.experiment}/{c.spatial}-{c.temporal}", job_type=c.experiment,
-            name=c.run_name, tags=[c.experiment, c.spatial, c.temporal], config=run_config,
+            name=c.run_name if c.fold == "fixed" else f"f{c.fold}-{c.run_name}",
+            tags=[c.experiment, c.spatial, c.temporal, f"fold-{c.fold}"], config=run_config,
         )
 
     def log(self, metrics: dict, step: int) -> None:
@@ -189,6 +196,10 @@ def train(config: Config, logger=None) -> dict:
         **{f"params/{k}": v for k, v in params.items()},
         "n_train_clips": len(run.train_set),
         "n_val_clips": len(run.val_set),
+        "train_signers": sorted(set(run.train_set.signers)),
+        "val_signers": sorted(set(run.val_set.signers)),
+        "folds_sha256": (None if config.fold == "fixed"
+                         else file_sha256(resolve_path(config.folds_file))),
         "device_type": run.device.type,
         "torch_version": torch.__version__,
     }

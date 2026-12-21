@@ -1,0 +1,296 @@
+{
+  "format": "signapp-folds/1",
+  "description": "Signer-group cross-validation. Fold i tests on group i, validates on group (i + 1) mod n_folds and trains on the rest. Groups are balanced by per-sign clip counts (folds.assign_groups, deterministic).",
+  "n_folds": 5,
+  "n_signers": 26,
+  "n_clips": 2263,
+  "labels": [
+    "a_veces",
+    "buenos_dias",
+    "como_se_dice",
+    "cual_es_tu_nombre",
+    "cuidado",
+    "de_nada",
+    "encantado_de_conocerte",
+    "poco_a_poco",
+    "por_favor",
+    "repetir"
+  ],
+  "groups": {
+    "0": [
+      "P_01",
+      "P_10",
+      "P_11",
+      "P_13",
+      "P_24"
+    ],
+    "1": [
+      "P_02",
+      "P_08",
+      "P_18",
+      "P_33",
+      "P_34"
+    ],
+    "2": [
+      "P_03",
+      "P_06",
+      "P_09",
+      "P_19",
+      "P_28"
+    ],
+    "3": [
+      "P_04",
+      "P_22",
+      "P_29",
+      "P_30",
+      "P_31",
+      "P_32"
+    ],
+    "4": [
+      "P_07",
+      "P_14",
+      "P_17",
+      "P_23",
+      "P_27"
+    ]
+  },
+  "group_clip_counts": {
+    "0": {
+      "total": 470,
+      "a_veces": 50,
+      "buenos_dias": 40,
+      "como_se_dice": 50,
+      "cual_es_tu_nombre": 50,
+      "cuidado": 50,
+      "de_nada": 50,
+      "encantado_de_conocerte": 40,
+      "poco_a_poco": 50,
+      "por_favor": 40,
+      "repetir": 50
+    },
+    "1": {
+      "total": 441,
+      "a_veces": 45,
+      "buenos_dias": 44,
+      "como_se_dice": 44,
+      "cual_es_tu_nombre": 44,
+      "cuidado": 44,
+      "de_nada": 44,
+      "encantado_de_conocerte": 44,
+      "poco_a_poco": 44,
+      "por_favor": 44,
+      "repetir": 44
+    },
+    "2": {
+      "total": 480,
+      "a_veces": 50,
+      "buenos_dias": 41,
+      "como_se_dice": 49,
+      "cual_es_tu_nombre": 50,
+      "cuidado": 50,
+      "de_nada": 50,
+      "encantado_de_conocerte": 50,
+      "poco_a_poco": 40,
+      "por_favor": 50,
+      "repetir": 50
+    },
+    "3": {
+      "total": 436,
+      "a_veces": 49,
+      "buenos_dias": 43,
+      "como_se_dice": 45,
+      "cual_es_tu_nombre": 43,
+      "cuidado": 42,
+      "de_nada": 43,
+      "encantado_de_conocerte": 43,
+      "poco_a_poco": 43,
+      "por_favor": 43,
+      "repetir": 42
+    },
+    "4": {
+      "total": 436,
+      "a_veces": 50,
+      "buenos_dias": 40,
+      "como_se_dice": 50,
+      "cual_es_tu_nombre": 50,
+      "cuidado": 41,
+      "de_nada": 41,
+      "encantado_de_conocerte": 41,
+      "poco_a_poco": 41,
+      "por_favor": 41,
+      "repetir": 41
+    }
+  },
+  "folds": {
+    "0": {
+      "train": [
+        "P_03",
+        "P_04",
+        "P_06",
+        "P_07",
+        "P_09",
+        "P_14",
+        "P_17",
+        "P_19",
+        "P_22",
+        "P_23",
+        "P_27",
+        "P_28",
+        "P_29",
+        "P_30",
+        "P_31",
+        "P_32"
+      ],
+      "val": [
+        "P_02",
+        "P_08",
+        "P_18",
+        "P_33",
+        "P_34"
+      ],
+      "test": [
+        "P_01",
+        "P_10",
+        "P_11",
+        "P_13",
+        "P_24"
+      ]
+    },
+    "1": {
+      "train": [
+        "P_01",
+        "P_04",
+        "P_07",
+        "P_10",
+        "P_11",
+        "P_13",
+        "P_14",
+        "P_17",
+        "P_22",
+        "P_23",
+        "P_24",
+        "P_27",
+        "P_29",
+        "P_30",
+        "P_31",
+        "P_32"
+      ],
+      "val": [
+        "P_03",
+        "P_06",
+        "P_09",
+        "P_19",
+        "P_28"
+      ],
+      "test": [
+        "P_02",
+        "P_08",
+        "P_18",
+        "P_33",
+        "P_34"
+      ]
+    },
+    "2": {
+      "train": [
+        "P_01",
+        "P_02",
+        "P_07",
+        "P_08",
+        "P_10",
+        "P_11",
+        "P_13",
+        "P_14",
+        "P_17",
+        "P_18",
+        "P_23",
+        "P_24",
+        "P_27",
+        "P_33",
+        "P_34"
+      ],
+      "val": [
+        "P_04",
+        "P_22",
+        "P_29",
+        "P_30",
+        "P_31",
+        "P_32"
+      ],
+      "test": [
+        "P_03",
+        "P_06",
+        "P_09",
+        "P_19",
+        "P_28"
+      ]
+    },
+    "3": {
+      "train": [
+        "P_01",
+        "P_02",
+        "P_03",
+        "P_06",
+        "P_08",
+        "P_09",
+        "P_10",
+        "P_11",
+        "P_13",
+        "P_18",
+        "P_19",
+        "P_24",
+        "P_28",
+        "P_33",
+        "P_34"
+      ],
+      "val": [
+        "P_07",
+        "P_14",
+        "P_17",
+        "P_23",
+        "P_27"
+      ],
+      "test": [
+        "P_04",
+        "P_22",
+        "P_29",
+        "P_30",
+        "P_31",
+        "P_32"
+      ]
+    },
+    "4": {
+      "train": [
+        "P_02",
+        "P_03",
+        "P_04",
+        "P_06",
+        "P_08",
+        "P_09",
+        "P_18",
+        "P_19",
+        "P_22",
+        "P_28",
+        "P_29",
+        "P_30",
+        "P_31",
+        "P_32",
+        "P_33",
+        "P_34"
+      ],
+      "val": [
+        "P_01",
+        "P_10",
+        "P_11",
+        "P_13",
+        "P_24"
+      ],
+      "test": [
+        "P_07",
+        "P_14",
+        "P_17",
+        "P_23",
+        "P_27"
+      ]
+    }
+  }
+}

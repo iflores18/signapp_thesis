@@ -88,11 +88,16 @@ class Config:
 
     # --- experiment tracking ---------------------------------------------------
     experiment: str = "main-grid"   # one name per experiment; becomes a wandb tag
-    # Which data split produced this run, recorded on every per-clip prediction.
-    # A label only: there is no fold machinery yet (the evaluation protocol,
-    # likely leave-one-signer-out, is undecided), so the one fixed
-    # train/val/test split is "fixed".
+    # Which data split this run trains, validates and tests on; recorded on
+    # every per-clip prediction and part of the run directory.
+    #   "0".."4"  signer-group cross-validation (decided 2026-12-20, folds.py):
+    #             fold i tests on signer group i, validates on group i+1 and
+    #             trains on the rest, as listed in `folds_file`. The protocol
+    #             for the thesis results: run every fold.
+    #   "fixed"   the pipeline's random clip-level split ({split}.npz), where
+    #             every signer is in every split. Signer-dependent; for pilots.
     fold: str = "fixed"
+    folds_file: str = "dataset_stats/folds.json"
     wandb_project: str = "signapp"
     wandb_mode: str = "online"      # "online", "offline" or "disabled"
 
@@ -101,6 +106,7 @@ class Config:
             raise ValueError(f"spatial must be one of {SPATIAL_CELLS}, got {self.spatial!r}")
         if self.temporal not in TEMPORAL_CELLS:
             raise ValueError(f"temporal must be one of {TEMPORAL_CELLS}, got {self.temporal!r}")
+        self.fold = str(self.fold)
 
     @property
     def t_max(self) -> int:

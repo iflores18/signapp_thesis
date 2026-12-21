@@ -285,7 +285,9 @@ def evaluate_checkpoint(checkpoint_path, split: str = "test", dataset_dir=None,
     device = resolve_device(device)
     model, checkpoint = load_checkpoint(checkpoint_path, device)
     config = checkpoint["config"]
-    dataset = SkeletonDataset(resolve_path(dataset_dir or config["dataset_dir"]), split)
+    dataset = SkeletonDataset(resolve_path(dataset_dir or config["dataset_dir"]), split,
+                              config.get("fold", Config.fold),
+                              resolve_path(config.get("folds_file", Config.folds_file)))
     if dataset.label_names != checkpoint["label_names"]:
         raise ValueError("the dataset's classes differ from the ones the checkpoint was trained on")
 

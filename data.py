@@ -23,6 +23,16 @@ The Dataset reads `{split}.npz` and nothing else of the arrays: the retired
 section 7 standardisation wrote `{split}_standardized.npz`, which is not read
 (see HANDOFF.md, "Decision: §7 standardisation is retired").
 
+Folds
+-----
+`fold="fixed"` reads `{split}.npz`: the pipeline's random clip-level split, in
+which every signer appears in every split (signer-dependent). Any other fold
+("0".."4") is signer-group cross-validation (see `folds.py`): the three files
+are pooled, and only the signers that `dataset_stats/folds.json` gives this
+fold's train, val or test role are kept. Pooling is safe because nothing in the
+stored arrays was fitted on the training split: section 5 normalises each frame
+by its own shoulders, and section 7's train-set statistics are retired.
+
 Clip and signer ids
 -------------------
 Section 6 stores each row's clip path in `clips`. Paths are
@@ -42,6 +52,7 @@ import numpy as np
 import torch
 from torch.utils.data import Dataset
 
+from folds import load_folds
 from layout import to_nodes
 from models.graph import N_NODES
 
@@ -59,15 +70,35 @@ class SkeletonDataset(Dataset):
         signers  signer id, the first component of the clip path, e.g. "P_09"
         lengths  real number of frames
         labels   class index
-    plus `label_names` (index -> class name) and `path` (the .npz file read).
+    plus `label_names` (index -> class name), `fold`, and `path` (the .npz file
+    read, or for a cross-validation fold the folds.json that selected the clips).
+    In a cross-validation fold, clips are in sorted clip-id order.
     """
 
-    def __init__(self, dataset_dir, split: str):
+    def __init__(self, dataset_dir, split: str, fold: str = "fixed", folds_file=None):
         if split not in SPLITS:
             raise ValueError(f"split must be one of {SPLITS}, got {split!r}")
         dataset_dir = Path(dataset_dir)
         self.split = split
-        self.path = dataset_dir / f"{split}.npz"
+        self.fold = str(fold)
+        if self.fold == "fixed":
+            # The pipeline's own random clip-level split: {split}.npz as written.
+            sources = [dataset_dir / f"{split}.npz"]
+            self.path = sources[0]
+            keep_signers = None
+        else:
+            # Signer-group cross-validation: pool every clip of all three files
+            # and keep the signers that folds.json assigns to this fold's role.
+            if folds_file is None:
+                raise ValueError("a fold other than 'fixed' needs folds_file (dataset_stats/folds.json)")
+            folds = load_folds(folds_file)
+            if self.fold not in folds["folds"]:
+                raise ValueError(f"fold {self.fold!r} is not in {folds_file}; "
+                                 f"folds are {sorted(folds['folds'])} or 'fixed'")
+            sources = [dataset_dir / f"{s}.npz" for s in SPLITS]
+            self.path = Path(folds_file)
+            keep_signers = set(folds["folds"][self.fold][split])
+            all_fold_signers = {s for g in folds["groups"].values() for s in g}
 
         config = json.loads((dataset_dir / "split_config.json").read_text(encoding="utf-8"))
         for key in ("labels", "feature_dim"):
@@ -79,23 +110,44 @@ class SkeletonDataset(Dataset):
             raise ValueError(f"feature_dim {feature_dim} is not a multiple of {N_NODES} nodes")
         self.n_channels = feature_dim // N_NODES
 
-        with np.load(self.path) as data:
-            missing = {"X", "y", "lengths", "clips"} - set(data.files)
-            if missing:
+        parts = []
+        for source in sources:
+            with np.load(source) as data:
+                missing = {"X", "y", "lengths", "clips"} - set(data.files)
+                if missing:
+                    raise ValueError(
+                        f"{source.name} lacks arrays {sorted(missing)}; re-run section 6"
+                    )
+                X, y, lengths, clips = data["X"], data["y"], data["lengths"], data["clips"]
+            if X.ndim != 3 or X.shape[-1] != feature_dim:
                 raise ValueError(
-                    f"{self.path.name} lacks arrays {sorted(missing)}; re-run section 6"
+                    f"{source.name}: expected X of shape [clips, frames, {feature_dim}] "
+                    f"(feature_dim from split_config.json), got {X.shape}"
                 )
-            X, y, lengths, clips = data["X"], data["y"], data["lengths"], data["clips"]
+            if not (len(X) == len(y) == len(lengths) == len(clips)):
+                raise ValueError(
+                    f"{source.name}: X, y, lengths and clips disagree on the clip count"
+                )
+            if keep_signers is not None:
+                signers = np.array([str(c).split("/")[0] for c in clips])
+                unknown = sorted(set(signers) - all_fold_signers)
+                if unknown:
+                    raise ValueError(
+                        f"signers {unknown} in {source.name} are in no group of {folds_file}; "
+                        "the data changed since the folds were built"
+                    )
+                rows = np.isin(signers, sorted(keep_signers))
+                X, y, lengths, clips = X[rows], y[rows], lengths[rows], clips[rows]
+            parts.append((X, y, lengths, clips))
 
-        if X.ndim != 3 or X.shape[-1] != feature_dim:
-            raise ValueError(
-                f"{self.path.name}: expected X of shape [clips, frames, {feature_dim}] "
-                f"(feature_dim from split_config.json), got {X.shape}"
-            )
-        if not (len(X) == len(y) == len(lengths) == len(clips)):
-            raise ValueError(
-                f"{self.path.name}: X, y, lengths and clips disagree on the clip count"
-            )
+        if len(parts) == 1:
+            X, y, lengths, clips = parts[0]
+        else:
+            # The three files share one MAX_LEN (section 6 pads all splits alike).
+            X = np.concatenate([p[0] for p in parts])
+            y, lengths, clips = (np.concatenate([p[i] for p in parts]) for i in (1, 2, 3))
+            order = np.argsort(clips, kind="stable")      # independent of file order
+            X, y, lengths, clips = X[order], y[order], lengths[order], clips[order]
         # A clip with no real frames would reach the model as an all-padding row,
         # which every cell rejects. Fail here, where the cause is visible.
         if len(lengths) and lengths.min() < 1:
