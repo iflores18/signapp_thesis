@@ -93,7 +93,7 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
     - **Format choice:** one CSV plus sidecar per (experiment, fold, configuration, seed, split), in the run directory. CSV opens in anything and needs no new dependency, and each row repeats its identity, so files simply concatenate. Logits stay in the same file rather than a separate one: a second file would have to be re-aligned row by row, which is the failure the exactly-once checks exist to prevent, and 10 logit columns keep the file readable.
     - **Loading everything:** `evaluate.load_predictions(root)` gathers every `predictions_*.csv` under a root into one pandas table, with no list of what was run. It checks each sidecar's format and rejects any clip that appears twice for the same (experiment, fold, spatial, temporal, seed, split).
   - It also writes `eval_{split}.json` (per-signer accuracy and computational metrics) and `confusion_{split}.csv` / `.npy` (rows = true class).
-  - `fold` comes from `Config.fold`, a label only (`"fixed"` for the current fixed split); there is no fold machinery.
+  - `fold` comes from `Config.fold`: `"0"`–`"4"` for the signer-group folds, or `"fixed"` for the pipeline's random split (see *Decision: signer-group cross-validation*).
   - Computational metrics: parameters by component, inference latency per clip at batch size 1, and peak GPU memory (None on CPU); the mean epoch time is carried over from training.
   - Command line: `python evaluate.py <best.pt> --split test`.
 - **`main.py`**: `python main.py --spatial gat --temporal bilstm --seed 1`.
@@ -169,15 +169,15 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
      ```
   8. **Run the tests:** `uv run pytest -q`, all should pass.
   9. **wandb:** `uv run wandb login` (API key from wandb.ai/authorize), or add `--wandb-mode offline` to the training command.
-  10. **Train one arm:**
+  10. **Train.** The thesis protocol is signer-group cross-validation over 5 folds (see *Decision: signer-group cross-validation*). One run is one arm on one fold with one seed:
       ```powershell
-      uv run python main.py --spatial gcn --temporal transformer --seed 0
+      uv run python main.py --spatial gcn --temporal transformer --seed 0 --fold 0
       ```
-      Or all four arms (`--spatial` is `gcn`/`gat`, `--temporal` is `transformer`/`bilstm`):
+      Every arm on every fold, one seed (20 runs):
       ```powershell
-      foreach ($s in "gcn","gat") { foreach ($t in "transformer","bilstm") { uv run python main.py --spatial $s --temporal $t --seed 0 } }
+      foreach ($f in 0..4) { foreach ($s in "gcn","gat") { foreach ($t in "transformer","bilstm") { uv run python main.py --spatial $s --temporal $t --seed 0 --fold $f } } }
       ```
-      Each run writes its checkpoint and per-clip predictions to `runs\<experiment>\fixed\<spatial>-<temporal>-s<seed>\`.
+      Each run trains, then evaluates its best checkpoint on that fold's test signers. It writes `best.pt`, `history.json`, `summary.json`, `predictions_test.csv` / `.json`, `eval_test.json` and the confusion matrix to `runs\<experiment>\<fold>\<spatial>-<temporal>-s<seed>\`. For a first check of the setup, use `--experiment pilot` so pilot runs stay apart from the real ones.
   11. **Later code changes:** `git pull`, then `uv sync`.
 - **CPU and GPU runs differ slightly:** the same seed gives slightly different numbers on CPU and GPU, because their floating-point arithmetic differs. Compare arms only within one device.
 - **Untested on CUDA:** `deterministic=True`. If a run stops with an error about a missing deterministic implementation, that is a decision to make, not a bug.
@@ -214,11 +214,11 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
 
 ## 2. What is still a placeholder
 
-Nothing in the code. `data.py`, `train.py`, `evaluate.py` and `main.py` are implemented. Still open, and not to be picked by an agent: horizontal-flip augmentation (needs a left/right landmark swap in `data.py`), WLASL pretraining, focal loss, length-bucketed batching. The spatial dropout rate is decided (see *Decision: spatial dropout 0.2*); the temporal rate is 0.1, Vaswani et al.'s base-model rate and PyTorch's `TransformerEncoderLayer` default. Also deliberately not built: fold / cross-validation machinery, because the evaluation protocol (likely leave-one-signer-out over 26 signers) is undecided and would change how splits are produced.
+Nothing in the code. `data.py`, `train.py`, `evaluate.py` and `main.py` are implemented. Still open, and not to be picked by an agent: horizontal-flip augmentation (needs a left/right landmark swap in `data.py`), WLASL pretraining, focal loss, length-bucketed batching. The spatial dropout rate is decided (see *Decision: spatial dropout 0.2*); the temporal rate is 0.1, Vaswani et al.'s base-model rate and PyTorch's `TransformerEncoderLayer` default. The evaluation protocol is decided and built: signer-group cross-validation over 5 folds (see *Decision: signer-group cross-validation*). Not built: statistical tests, and a driver that runs the whole grid (the PowerShell loop in the GPU setup does that).
 
 ### Stale or inconsistent items, found while preparing this report
 
-1. **The processed data on disk is out of date. This blocks training.** Every file under `keypoints/`, `sequences*/` and `split_dataset/*.npz` is **237-wide**, the layout from before the trust channel. The code now expects 300 values per frame, `[N, 172, 300]`, which reshapes to `[*, 75, 4]`. The notebook has to be re-run from **§2b** onward; frames already exist, so §1 can be skipped. §2b runs MediaPipe on about 10.5k frames and is slow.
+1. **Resolved (2026-12-17): the processed data is current.** The full pipeline ran on `videos_dataset`: 2,263 clips, `feature_dim` 300, trust in [0, 1], padding zero, `MAX_LEN` 271.
 2. **Resolved: §7 standardisation is retired.** It scrambled the trust channel and the zero-means-missing convention. See **Decision: §7 standardisation is retired**, below.
 3. **Fixed: `keypoint_dim` and the §8 comment.** §3 now writes `"keypoint_dim": FEATURE_DIM` (= 300) instead of the literal 291, and the §4 comment says `(n_frames, FEATURE_DIM)`. 291 was the feature size of the notebook's first version (`8341435`: 33 pose × 4 + 11 face × 3 + 2 × 21 × 3); nothing has ever read it. **Consumers should read `feature_dim`** (written by §6), not `keypoint_dim`. The `split_config.json` on disk still says 291, because it describes the stale 237-value data; it is rewritten correctly on the next pipeline run. The stale comment at the top of §8 (which said visibility was dropped) is fixed. It was only a comment: `to_nodes` keeps all four channels, which `test_to_nodes_keeps_four_channels` checks.
 4. **Fixed: stale text in `models/graph.py`.** The docstring now says 300 values and lists the four shortcut groups, and the comment about MediaPipe edges points to `tests/test_spatial.py::test_pose_edges_match_mediapipe`.
@@ -302,6 +302,45 @@ Padded frames are exactly 0 in all four channels. Trust is in [0, 1], with face 
 
 ---
 
+## Decision: signer-group cross-validation (decided 2026-12-20)
+
+**Protocol.** The 26 signers are split into 5 disjoint groups. Fold *i* tests on group *i*, validates on group *(i + 1) mod 5*, and trains on the other three. Every signer is tested exactly once, and neither test nor validation signers are seen in training, so early stopping and checkpoint selection happen under the same unseen-signer condition the test measures. This replaces the random clip-level split (`"signer_independent": false` in `split_config.json`), which put every signer in train, val and test and so measured signer-dependent accuracy; that split remains available as `--fold fixed`, for pilots only.
+
+**Why groups, not leave-one-signer-out.** Signers contributed very different amounts: most about 10 clips per sign, but P_30 and P_31 about one (10 and 9 clips), P_02 four per sign (40), P_23 one for six of the signs (46). Testing on one of them alone would give an accuracy from 9 or 10 clips.
+
+**The groups** (`dataset_stats/folds.json`, built by `folds.assign_groups`, deterministic: greedy placement then pairwise swaps that minimise the squared deviation of per-sign clip counts between groups):
+
+| group | signers | clips | per sign |
+|---|---|---|---|
+| 0 | P_01 P_10 P_11 P_13 P_24 | 470 | 40–50 |
+| 1 | P_02 P_08 P_18 P_33 P_34 | 441 | 44–45 |
+| 2 | P_03 P_06 P_09 P_19 P_28 | 480 | 40–50 |
+| 3 | P_04 P_22 P_29 P_30 P_31 P_32 | 436 | 42–49 |
+| 4 | P_07 P_14 P_17 P_23 P_27 | 436 | 40–50 |
+
+Per fold: about 1,340–1,390 training clips (15–16 signers), 436–480 validation, 436–480 test. Every fold uses all 2,263 clips.
+
+**How it is wired.**
+- `SkeletonDataset(dataset_dir, split, fold, folds_file)`: for a numbered fold it pools `train.npz`, `val.npz` and `test.npz` and keeps the signers `folds.json` gives that role. Pooling is safe because nothing stored was fitted on a split (§5 normalises per frame; §7 is retired). It refuses a signer that is in no group.
+- `Config.fold` / `main.py --fold`; `Config.folds_file` / `--folds-file` (default `dataset_stats/folds.json`, in git, so it reaches the GPU computer).
+- The run config logs `train_signers`, `val_signers` and `folds_sha256`; wandb names fold runs `f{fold}-{spatial}-{temporal}-s{seed}` with a `fold-{fold}` tag, in the same group as the other folds and seeds of that configuration.
+- `main.py` evaluates the best checkpoint on the fold's test signers after training (`--no-test` skips it).
+- `folds.json` is written once by `scripts/dataset_stats.py` and never silently rebuilt: if the signers in the data change, the script stops and asks for `--rebuild-folds`, after which every fold must be retrained.
+- Tests: `tests/test_folds.py`.
+
+**Cost.** 4 arms × 5 folds × S seeds = 20·S runs.
+
+## Dataset distribution: `dataset_stats/`
+
+`scripts/dataset_stats.py` (run on the extraction computer: `.venv/Scripts/python scripts/dataset_stats.py`) saves the distribution of the final dataset as CSV tables for graphing, plus charts:
+
+- `clips.csv`, one row per clip: signer, sign, frames, duration, fps, resolution, codec, rotation, file size, signer group.
+- `signer_by_sign.csv`, `signs.csv`, `signers.csv`, `groups.csv`, `folds.csv`: the summaries.
+- `folds.json`: the folds training reads.
+- `figures/`: clips per signer (coloured by group), signer × sign heatmap, clips per sign, clip length (frames and seconds), length by sign, group × sign balance, frame rate and resolution.
+
+Video properties come from `analysis_cache/video_probe.csv` (from `dataset_analysis.ipynb`). P_31's nine videos were replaced on 2026-12-13 after that probe ran (now `Video Project 28/32.mp4`, H.264 1920x1080 at 30 fps, all distinct files), so the script reads those from `videos_dataset/` directly.
+
 ## Decision: spatial dropout 0.2
 
 **Decided 2026-12-10 by the user,** matching the one sign-language-recognition precedent.
@@ -333,8 +372,8 @@ Decisions recorded there:
 
 ## Known limitations (for the thesis)
 
-- **Pending re-check after extraction:** **one signer** (`P_09`). This reflects only `P_09` being extracted, not the dataset, which has 26 signers. Re-check after extraction; do not carry it into the thesis as is.
-- **Pending re-check after extraction:** **small evaluation splits** (15 test and 15 validation clips, so one clip is worth 6.7 accuracy points, and validation accuracies tie often). Also an artefact of only `P_09` being extracted; the split sizes change with the full data and with the evaluation protocol.
+- **Resolved: signers.** The full extraction (2026-12-17) has 26 signers and 2,263 clips; the earlier single-signer figure was an artefact of only `P_09` being extracted.
+- **Resolved: evaluation split size.** Each fold now tests on 436–480 clips (about 0.2 accuracy points per clip), and every clip is tested once across the 5 folds.
 - **Spatial dropout touches the trust channel.** At p = 0.2, during training about a fifth of trust values are zeroed, which the model may read as "landmark absent". The remaining values are scaled by 1/(1 − p) = 1.25, so during training trust also leaves [0, 1] (a detected face or hand reads 1.25). Coordinates zeroed by dropout look like the zero-means-missing convention too. This interaction is known and accepted.
 - **Capacity differs between temporal arms.** At the same width, the Transformer arm has about 3× the BiLSTM arm's temporal parameters (149k vs 50k).
 - **Regularisation differs between temporal arms.** The Transformer cell has dropout inside; a one-layer BiLSTM has none.
@@ -363,7 +402,7 @@ Decisions recorded there:
    - trust-channel ablation: C_in=3 by dropping channel 3 in the Dataset.
 
    Also record cost: parameter count, FLOPs or multiply-accumulates, inference latency.
-6. **Statistical caution.** Use several seeds and report mean ± std. Paired tests run from the per-clip predictions: McNemar between configurations on the same clips, Wilcoxon over per-signer accuracies. The current 15-clip test split and single signer are artefacts of only `P_09` being extracted; re-check both after extraction (see *Known limitations*).
+6. **Statistical caution.** Use several seeds and report mean ± std over folds and seeds. Paired tests run from the per-clip predictions pooled over the 5 folds' test sets (every clip is tested once per configuration and seed): McNemar between configurations on the same clips, Wilcoxon over per-signer accuracies.
 7. Housekeeping: update the README.
 
 Commit style used so far: `feat: …` subject lines, one feature per commit, tests in the same commit.
