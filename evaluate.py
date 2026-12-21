@@ -118,7 +118,9 @@ def inference_latency(model, dataset, device, warmup: int = 3, max_clips: int | 
     """
     model.eval()
     n = len(dataset) if max_clips is None else min(max_clips, len(dataset))
-    sync = torch.cuda.synchronize if device.type == "cuda" else (lambda: None)
+    # Synchronise the device in use: a bare torch.cuda.synchronize() would wait
+    # on the current device (GPU 0), not on cuda:1.
+    sync = (lambda: torch.cuda.synchronize(device)) if device.type == "cuda" else (lambda: None)
     for i in range(min(warmup, n)):
         x, mask, _ = collate_fn([dataset[i]])
         model(x.to(device), mask.to(device))

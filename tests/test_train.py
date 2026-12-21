@@ -358,3 +358,39 @@ def test_wandb_logger_end_to_end_in_disabled_mode(dataset_dir, tmp_path, monkeyp
     assert captured["group"] == "main-grid/gcn-bilstm"
     assert captured["name"] == "gcn-bilstm-s5" and captured["job_type"] == "main-grid"
     assert captured["config"]["seed"] == 5 and captured["config"]["git_commit"]
+
+
+# --- device selection ---------------------------------------------------------------
+
+
+def test_resolve_device_accepts_names_and_rejects_bad_ones(monkeypatch):
+    from runtime import resolve_device
+
+    assert resolve_device("cpu") == torch.device("cpu")
+    with pytest.raises(ValueError, match="unknown device"):
+        resolve_device("gpu1")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    with pytest.raises(ValueError, match="CUDA is not available"):
+        resolve_device("cuda:0")
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "device_count", lambda: 2)
+    assert resolve_device("cuda:1") == torch.device("cuda", 1)
+    with pytest.raises(ValueError, match="only 2 GPU"):
+        resolve_device("cuda:2")
+
+
+def test_main_passes_device_to_config(monkeypatch):
+    import main as main_module
+
+    seen = {}
+
+    def fake_train(config):
+        seen["device"] = config.device
+        return {"best_val_acc": 0.0, "best_epoch": 1, "epochs_run": 1, "stopped_early": False,
+                "checkpoint": "x"}
+
+    monkeypatch.setattr(main_module, "train", fake_train)
+    main_module.main(["--device", "cuda:1", "--no-test", "--wandb-mode", "disabled"])
+    assert seen["device"] == "cuda:1"
+    main_module.main(["--no-test", "--wandb-mode", "disabled"])
+    assert seen["device"] == "auto"

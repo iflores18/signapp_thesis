@@ -1,6 +1,7 @@
 """Entry point: builds the objects from Config and runs one configuration.
 
     python main.py --spatial gat --temporal bilstm --seed 1 --fold 0
+    python main.py --spatial gat --temporal bilstm --seed 1 --fold 0 --device cuda:1
 
 Trains, then evaluates the best checkpoint on the fold's test split (its test
 signers), writing predictions_test.csv and eval_test.json next to the
@@ -29,6 +30,9 @@ def main(argv=None):
     parser.add_argument("--dataset-dir", default=Config.dataset_dir)
     parser.add_argument("--output-dir", default=Config.output_dir)
     parser.add_argument("--experiment", default=Config.experiment)
+    parser.add_argument("--device", default=Config.device,
+                        help="'auto' (CUDA if available, else CPU), 'cpu', 'cuda', or a specific "
+                             "GPU such as 'cuda:1' (default: %(default)s)")
     parser.add_argument("--no-test", action="store_true",
                         help="do not evaluate the best checkpoint on the test split after training")
     parser.add_argument("--wandb-mode", choices=("online", "offline", "disabled"),
@@ -38,7 +42,8 @@ def main(argv=None):
     config = Config(spatial=args.spatial, temporal=args.temporal, seed=args.seed,
                     fold=args.fold, folds_file=args.folds_file,
                     dataset_dir=args.dataset_dir, output_dir=args.output_dir,
-                    experiment=args.experiment, wandb_mode=args.wandb_mode)
+                    experiment=args.experiment, wandb_mode=args.wandb_mode,
+                    device=args.device)
     result = train(config)
     print(f"{config.run_name} (fold {config.fold}): best val acc {result['best_val_acc']:.3f} at epoch "
           f"{result['best_epoch']}; ran {result['epochs_run']} epochs"

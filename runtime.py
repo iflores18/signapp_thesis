@@ -43,9 +43,24 @@ def run_dir(config: Config) -> Path:
 
 
 def resolve_device(name: str) -> torch.device:
+    """"auto" -> CUDA if available, else CPU; otherwise any torch device name,
+    e.g. "cpu", "cuda" (the current GPU, normally 0) or "cuda:1".
+
+    A CUDA device that does not exist fails here, before any work starts,
+    rather than at the first tensor moved to it."""
     if name == "auto":
         return torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    return torch.device(name)
+    try:
+        device = torch.device(name)
+    except RuntimeError as error:
+        raise ValueError(f"unknown device {name!r}; use auto, cpu, cuda or cuda:<index>") from error
+    if device.type == "cuda":
+        if not torch.cuda.is_available():
+            raise ValueError(f"device {name!r} requested, but CUDA is not available")
+        if device.index is not None and device.index >= torch.cuda.device_count():
+            raise ValueError(f"device {name!r} requested, but only {torch.cuda.device_count()} "
+                             f"GPU(s) are visible (cuda:0..cuda:{torch.cuda.device_count() - 1})")
+    return device
 
 
 def seed_everything(seed: int, deterministic: bool) -> None:
