@@ -104,40 +104,57 @@ HAND_WRIST = 0
 # planned configuration (N=3, L_spatial=2) reaches 6 hops. So no configuration
 # in the grid can relate the two hands within a frame at all.
 #
+# Hop distances, bone-only (82 edges) -> all shortcuts (118 edges):
+#     thumb tip - pinky tip, same hand        8 -> 1
+#     left index tip - right index tip       15 -> 1
+#     index tip - nose tip                   12 -> 6   (face edges attach at the wrist)
+#     pose wrist - shoulder                   2 -> 1
+#     diameter                               17 -> 11
+# The settled configuration (n_blocks=2, L_spatial=1) mixes joints over 2 hops
+# in total -- the temporal cells process each joint separately -- so it relates
+# the face to the hand's position (the wrist), not to the fingertips.
+#
+# Groups 1 and 2's fingertip edges carry nothing while a hand is undetected:
+# on the full dataset a hand is missing in about 21% of frames per side, and at
+# least one hand in 30.2% (dataset_stats/visibility_summary.csv).
+#
 # Three separate motivations, deliberately kept as separate groups so the
 # topology ablation can test them independently rather than as one bundle:
 #
 #   phonological     Sign language is described by handshape, location and
-#                    movement (Brentari 1998). Handshape is a relation among
-#                    the fingertips, yet thumb tip to pinky tip is 8 hops
-#                    through the palm. Location is defined relative to the
+#                    movement (Brentari 1998; check the citation before the
+#                    thesis cites it). Handshape is a relation among the
+#                    fingertips, yet thumb tip to pinky tip is 8 hops through
+#                    the palm. Location is defined relative to the
 #                    face, yet hand-to-face runs up the whole arm and neck.
 #                    -> INTRA_HAND_FINGERTIP_EDGES, HAND_TO_FACE_IDS
 #
 #   task-structural  Two-handed signs need the hands to influence each other.
 #                    -> INTER_HAND
 #
-#   robustness       Wrist to ipsilateral shoulder, bypassing the elbow. Many
-#                    WLASL clips are framed so the elbow is out of shot, which
-#                    leaves a degraded node in the middle of the only path from
-#                    hand to body: hand -> wrist -> elbow -> shoulder. A direct
-#                    wrist-shoulder edge routes around it.
+#   shortcut         Wrist to ipsilateral shoulder, bypassing the elbow, which
+#                    shortens hand -> body from 2 hops to 1.
 #                    -> WRIST_TO_SHOULDER
 #
-#                    This preserves information *flow*; it does not recover the
-#                    elbow's content. Arm configuration is genuinely lost in
-#                    those clips and no edge can reconstruct it.
+#                    It was first motivated as robustness: many WLASL clips are
+#                    framed with the elbow out of shot, leaving a degraded node
+#                    in the middle of hand -> wrist -> elbow -> shoulder. That
+#                    reason does not carry over to this dataset. Measured on all
+#                    2,263 LSP clips (189,162 frames; dataset_stats/
+#                    visibility_summary.csv), the elbow has visibility >= 0.5 in
+#                    95.1% (left) / 95.8% (right) of frames, and the case the
+#                    edge would route around -- elbow low while wrist and
+#                    shoulder are visible -- occurs in 0.4% / 0.5% of frames,
+#                    concentrated in a few signers (visibility_by_signer.csv).
+#                    Justify the group as a shortcut; the topology ablation
+#                    decides whether it helps.
 #
-#                    One mechanical caveat worth settling before relying on
-#                    this: a landmark only carries zeros when
-#                    `extract_keypoints` finds no pose at all, since it zeroes
-#                    the whole pose block together and has no per-landmark
-#                    path. MediaPipe itself extrapolates an out-of-frame
+#                    Mechanically: MediaPipe extrapolates an out-of-frame
 #                    landmark rather than omitting it, so an off-screen elbow
-#                    arrives as a confident-looking guess with low
-#                    `visibility`, not as a gap. If the intent is for the
-#                    elbow to read as absent, the extraction has to zero or
-#                    flag landmarks by visibility, per landmark.
+#                    arrives as a low-visibility guess, not as zeros
+#                    (`extract_keypoints` zeroes the pose block only when no pose
+#                    is found). The trust channel carries that visibility, so the
+#                    model can discount the guess.
 
 # Fingertips, as MediaPipe hand landmarks.
 HAND_FINGERTIPS = [4, 8, 12, 16, 20]   # thumb, index, middle, ring, pinky
@@ -180,29 +197,35 @@ def _semantic_groups(pose_local, face_local):
     because a shortcut set that changed anchor between groups would make the
     ablation hard to read.
 
-    The reliability argument is real but much weaker than it first looks, and
-    the numbers are worth recording so nobody leans on it too hard. Measured
-    over the pilot recordings (100 clips, 10,459 frames):
+    The reliability argument holds on the full dataset, more strongly than the
+    pilot recordings suggested. Measured over all 2,263 clips (189,162 real
+    frames; dataset_stats/visibility_summary.csv), threshold 0.5:
 
-        hand block detected         left 71.9%   right 61.0%
-        pose block detected         100% (never an all-zero pose block)
-        pose wrist visibility >=0.5 left 75.2%   right 68.8%
+                                        left     right
+        hand block detected             78.6%    79.2%
+        pose wrist visibility >= 0.5    89.8%    89.8%
+        pose block detected             99.7%
 
-    So the pose wrist is usable only 3.3 and 7.8 points more often than the hand
-    wrist -- not the wide margin "the pose model never fails" suggests. And the
-    two failures are nearly the same frames, not independent ones:
+    So the pose wrist is usable about 11 points more often than the hand wrist.
+    The two failures overlap but are far from identical:
 
-        pose wrist visibility, hand detected        0.98  (>=0.5 in 99.7%)
-        pose wrist visibility, hand NOT detected    0.18  (>=0.5 in 12.6%)
+        pose wrist >= 0.5 when the hand IS detected       99.9%    99.7%
+        pose wrist >= 0.5 when the hand is NOT detected   52.8%    52.2%
+        pose wrist usable while the hand is missing       11.3%    10.9%  of frames
+        neither usable                                    10.1%    10.0%  of frames
+        hand detected but pose wrist low                   0.1%     0.2%  of frames
 
-    When the hand leaves the view, the pose model loses confidence in the wrist
-    too. Anchoring on the pose wrist rescues only 3.5% (left) and 7.9% (right)
-    of frames; in 24.6% and 31.0% neither anchor is usable. Treat this group as
-    shortening paths, not as repairing missing data.
+    The pose wrist is almost never worse than the hand wrist and fills in for
+    about half the frames where the hand detector loses the hand. (The first
+    pilot, P_09 alone, gave 71.9% / 61.0% hand detection and a margin of only 3
+    to 8 points; P_09 is among the signers with the poorest hand visibility.)
 
-    What does differ is that the pose wrist is never zeroed -- it carries a
+    It also is never zeroed while a pose is found -- it carries a
     low-confidence estimate rather than nothing -- so with the trust channel in
     place the model can discount it rather than aggregate a zero.
+
+    A missing hand is not always a detector failure: in one-handed signs the
+    other hand may simply be lowered out of frame.
 
     Group 1 has no choice at all: fingertips exist only in the hand model, so
     those edges go dead with the hand block. That is a limitation of that group

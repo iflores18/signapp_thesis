@@ -17,6 +17,10 @@ videos_dataset/ directly. Writes to dataset_stats/ in the repository:
     groups.csv               signer groups x signs: clip counts
     folds.csv                per fold and role (train / val / test): signers and clips
     folds.json               the signer-group folds training reads (folds.py)
+    visibility_summary.csv   detection and visibility rates over all real frames
+                             (the evidence behind the graph's shortcut edges)
+    visibility_by_signer.csv the same per signer
+    visibility_by_clip.csv   the same per clip, with resolution and fps
     figures/*.png            charts of the above
 
 folds.json is written only if it does not exist yet (or with --rebuild-folds):
@@ -37,6 +41,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from folds import N_FOLDS, ROLES, build_folds, load_folds  # noqa: E402
+from models.graph import FACE_OFFSET, LEFT_HAND_OFFSET, RIGHT_HAND_OFFSET  # noqa: E402
 
 SPLITS = ("train", "val", "test")
 
@@ -128,6 +133,77 @@ def add_video_properties(clips: pd.DataFrame, probe_path: Path, videos_dir: Path
                            for w, h in zip(clips["width"], clips["height"])]
     clips["size_mb"] = (clips["size_bytes"] / 1e6).round(3)
     return clips.drop(columns="size_bytes")
+
+
+# --- detection and visibility ----------------------------------------------------
+#
+# Read from the trust channel the model receives (channel 3 of every node, which
+# section 5 leaves untouched): per-landmark MediaPipe visibility for pose, a
+# 1/0 block-detected flag for face and hands. Pose nodes 0-11 are MediaPipe pose
+# landmarks 11-22; left / right are MediaPipe's labels.
+
+VISIBLE = 0.5   # the visibility threshold for "usable"
+POSE_NODES = {"L_shoulder": 0, "R_shoulder": 1, "L_elbow": 2, "R_elbow": 3,
+              "L_wrist": 4, "R_wrist": 5}
+
+
+def frame_trust(dataset_dir: Path) -> pd.DataFrame:
+    """One row per real frame: pose visibilities and block-detected flags."""
+    parts = []
+    for split in SPLITS:
+        with np.load(dataset_dir / f"{split}.npz") as data:
+            X, lengths, clip_ids = data["X"], data["lengths"], data["clips"]
+        trust = X[..., 3::4]                                   # [clips, T, 75 nodes]
+        for i, clip in enumerate(clip_ids):
+            t = trust[i, : lengths[i]]
+            frame = pd.DataFrame({name: t[:, node] for name, node in POSE_NODES.items()})
+            frame["pose"] = (t[:, :12] > 0).any(axis=1)
+            frame["face"] = t[:, FACE_OFFSET] > 0
+            frame["L_hand"] = t[:, LEFT_HAND_OFFSET] > 0
+            frame["R_hand"] = t[:, RIGHT_HAND_OFFSET] > 0
+            frame["clip_id"] = str(clip)
+            parts.append(frame)
+    frames = pd.concat(parts, ignore_index=True)
+    frames["signer"] = frames["clip_id"].str.split("/").str[0]
+    return frames
+
+
+def frame_rates(f: pd.DataFrame) -> dict:
+    """Shares of frames (0-1) for one set of frames."""
+    rates = {"frames": len(f), "pose_detected": f["pose"].mean(), "face_detected": f["face"].mean(),
+             "both_hands": (f["L_hand"] & f["R_hand"]).mean(),
+             "neither_hand": (~f["L_hand"] & ~f["R_hand"]).mean()}
+    for side in "LR":
+        hand = f[f"{side}_hand"]
+        wrist, elbow, shoulder = (f[f"{side}_{j}"] >= VISIBLE for j in ("wrist", "elbow", "shoulder"))
+        rates.update({
+            f"{side}_hand_detected": hand.mean(),
+            f"{side}_shoulder_visible": shoulder.mean(),
+            f"{side}_elbow_visible": elbow.mean(),
+            f"{side}_wrist_visible": wrist.mean(),
+            # the case the wrist-shoulder shortcut was meant for
+            f"{side}_elbow_low_wrist_shoulder_ok": (~elbow & wrist & shoulder).mean(),
+            # pose wrist vs hand model, the anchor of the shortcut groups
+            f"{side}_wrist_visible_when_hand_missing": wrist[~hand].mean() if (~hand).any() else np.nan,
+            f"{side}_wrist_fills_in_for_hand": (wrist & ~hand).mean(),
+            f"{side}_neither_wrist_nor_hand": (~wrist & ~hand).mean(),
+            f"{side}_hand_but_wrist_low": (~wrist & hand).mean(),
+        })
+    return rates
+
+
+def visibility_tables(frames: pd.DataFrame, clips: pd.DataFrame):
+    """(summary, by signer, by clip). Rates are shares of real frames (0-1)."""
+    overall = frame_rates(frames)
+    summary = pd.DataFrame({"metric": list(overall), "value": list(overall.values())})
+    by_signer = pd.DataFrame({s: frame_rates(g) for s, g in frames.groupby("signer")}).T
+    by_signer.index.name = "signer"
+    by_clip = pd.DataFrame({c: frame_rates(g) for c, g in frames.groupby("clip_id")}).T
+    by_clip.index.name = "clip_id"
+    meta = clips.set_index("clip_id")[[c for c in ("signer", "sign", "resolution", "fps")
+                                       if c in clips]]
+    by_clip = meta.join(by_clip, how="inner")
+    return summary, by_signer, by_clip
 
 
 def frame_stats(group) -> pd.Series:
@@ -363,6 +439,11 @@ def main(argv=None):
                          "n_clips": len(part), "signers": " ".join(roles[role]),
                          **{s: int((part["sign"] == s).sum()) for s in labels}})
     pd.DataFrame(rows).to_csv(out / "folds.csv", index=False, encoding="utf-8")
+
+    summary, by_signer, by_clip = visibility_tables(frame_trust(Path(args.dataset_dir)), clips)
+    summary.to_csv(out / "visibility_summary.csv", index=False, encoding="utf-8")
+    by_signer.to_csv(out / "visibility_by_signer.csv", encoding="utf-8")
+    by_clip.to_csv(out / "visibility_by_clip.csv", encoding="utf-8")
 
     draw_figures(clips, labels, folds, out / "figures")
     print(f"{len(clips):,} clips, {clips['signer'].nunique()} signers -> {out}")

@@ -199,7 +199,8 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
 ### Models: `models/`
 
 - **`graph.py`**: the 75-node skeleton. Nodes 0–11 are pose, 12–32 face, 33–53 left hand, 54–74 right hand.
-  - `edge_groups()` returns the edge groups: `bone` (anatomical edges plus chin↔shoulders and hand wrist↔pose wrist) and four semantic shortcut groups (`intra_hand_fingertips`, `inter_hand`, `hand_to_face`, `wrist_to_shoulder`), all anchored on the **pose** wrist. The `_semantic_groups` docstring records the measured reasons.
+  - `edge_groups()` returns the edge groups: `bone` (82 edges: anatomical edges plus chin↔shoulders and hand wrist↔pose wrist) and four semantic shortcut groups (`intra_hand_fingertips` 20, `inter_hand` 6, `hand_to_face` 8, `wrist_to_shoulder` 2), all anchored on the **pose** wrist. All four are on by default (118 edges). Why each exists, and the measurements behind it: *The graph's shortcut edges*, below, and the comments in `graph.py`.
+  - Learnable edge importance exists in the spatial cells but is off (`build_model` does not enable it).
   - `build_edges(**flags)` toggles each semantic group on or off (all on by default).
   - `build_adjacency()` returns a binary symmetric matrix with no self-loops.
   - `normalize_adjacency()` computes D^-½(A+I)D^-½.
@@ -361,9 +362,49 @@ Per fold: about 1,340–1,390 training clips (15–16 signers), 436–480 valida
 - `clips.csv`, one row per clip: signer, sign, frames, duration, fps, resolution, codec, rotation, file size, signer group.
 - `signer_by_sign.csv`, `signs.csv`, `signers.csv`, `groups.csv`, `folds.csv`: the summaries.
 - `folds.json`: the folds training reads.
+- `visibility_summary.csv`, `visibility_by_signer.csv`, `visibility_by_clip.csv`: detection and visibility rates from the trust channel (see *The graph's shortcut edges*).
 - `figures/`: clips per signer (coloured by group), signer × sign heatmap, clips per sign, clip length (frames and seconds), length by sign, group × sign balance, frame rate and resolution.
 
 Video properties come from `analysis_cache/video_probe.csv` (from `dataset_analysis.ipynb`). P_31's nine videos were replaced on 2026-12-13 after that probe ran (now `Video Project 28/32.mp4`, H.264 1920x1080 at 30 fps, all distinct files), so the script reads those from `videos_dataset/` directly.
+
+## The graph's shortcut edges (defined 2026-10-17, re-checked on the full dataset 2026-12-21)
+
+Bones alone leave related joints far apart, and a graph layer passes information one hop per layer. Hop distances, bone-only (82 edges) → with the four shortcut groups (118 edges):
+
+| Joints | Bones | Shortcuts |
+|---|---|---|
+| Thumb tip – pinky tip, same hand | 8 | 1 |
+| Left index tip – right index tip | 15 | 1 |
+| Index tip – nose tip | 12 | 6 |
+| Pose wrist – shoulder | 2 | 1 |
+| Diameter | 17 | 11 |
+
+The settled configuration (`n_blocks` 2, `L_spatial` 1) mixes joints over **2 hops in total** (the temporal cells process each joint separately). So it relates the face to the hand's position (wrist), not to the fingertips.
+
+**Why each group** (kept separate so the edge-set ablation can test them one by one):
+- **Phonological** (handshape, location, movement; the code cites Brentari 1998, to be checked before citing): fingertips pairwise within each hand (handshape); each pose wrist to forehead, nose tip, upper lip and chin (location; the kept face points have no cheek).
+- **Task structure:** two-handed signs. Wrist to wrist plus matched fingertip pairs.
+- **Shortcut:** wrist to shoulder, bypassing the elbow. First motivated as robustness for WLASL clips with the elbow out of shot; **that reason does not hold here** (below), so it is justified as a shortcut only.
+
+**Measured on all 2,263 clips** (189,162 real frames; `scripts/dataset_stats.py` → `dataset_stats/visibility_*.csv`; threshold 0.5 on MediaPipe visibility; left/right are MediaPipe's labels):
+
+| | Left | Right |
+|---|---|---|
+| Hand detected | 78.6% | 79.2% |
+| Pose wrist visible | 89.8% | 89.8% |
+| Elbow visible | 95.1% | 95.8% |
+| Elbow low while wrist and shoulder visible (what the wrist–shoulder edge routes around) | 0.4% | 0.5% |
+| Pose wrist visible when the hand is missing | 52.8% | 52.2% |
+| Pose wrist usable while the hand is missing | 11.3% | 10.9% |
+| Neither usable | 10.1% | 10.0% |
+| Hand detected but pose wrist low | 0.1% | 0.2% |
+
+Pose 99.7%, face 99.3%, both hands 69.8%, neither hand 12.0%.
+
+- **The pose-wrist anchor is well supported:** usable about 11 points more often than the hand, almost never worse, and it fills in for about half the frames where the hand is lost. The P_09 pilot (the numbers the code first quoted) showed only 3–8 points; P_09 is among the signers with the poorest hand visibility.
+- **Poor elbow visibility is rare** and concentrated in a few signers (P_23, P_31, P_18, P_09, P_22, P_11) and some 850×480 / 720×480 recordings.
+- **Fingertip edges carry nothing while a hand is undetected:** about 21% of frames per hand; the matched fingertip pairs between hands need both hands, missing in 30.2%. A missing hand is not always a failure: in one-handed signs the other hand may be lowered out of frame.
+- **The groups were chosen in advance, not learned from data.** The edge-set ablation (not wired yet) is what tests them.
 
 ## Inference cost: `benchmark.py` (built 2026-12-21)
 
@@ -419,6 +460,7 @@ Decisions recorded there:
 - **No on-device latency.** The target is phones, but cost is measured on a desktop GPU, a desktop CPU at fixed thread counts, and as FLOPs. Only a phone run after export to a mobile runtime would give true on-device latency.
 - **Time and memory depend on the hardware.** Compare arms only on the same GPU model. The per-run inference latency in `eval_test.json` is measured on each fold's own test clips, whose lengths differ by fold; use `benchmark.py` for the cost comparison. Compare training epochs with `train_time_s`, since `epoch_time_s` includes validation, whose size differs by fold.
 - **Deterministic training on CUDA is untested** (see *Setup on the GPU computer*).
+- **Shortcut edges are a design choice to be tested,** not derived from data; the wrist–shoulder edge's original robustness reason does not apply to this dataset (see *The graph's shortcut edges*).
 
 ## 3. Next steps, in order
 
