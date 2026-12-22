@@ -188,7 +188,9 @@ def test_folds_and_seeds_do_not_overwrite_each_other(dataset_dir, tmp_path):
 def test_run_directory_contains_every_identity_component(tmp_path):
     config = Config(output_dir=str(tmp_path), experiment="exp", fold="f3", spatial="gat",
                     temporal="bilstm", seed=2)
-    assert run_dir(config) == tmp_path / "exp" / "f3" / "gat-bilstm-s2"
+    assert run_dir(config) == tmp_path / "exp" / "f3" / "gat-bilstm-N2-Ls1-Lt1-s2"
+    deeper = Config(**{**config.to_dict(), "n_blocks": 3, "L_temporal": 2})
+    assert run_dir(deeper) == tmp_path / "exp" / "f3" / "gat-bilstm-N3-Ls1-Lt2-s2"
 
 
 # --- exactly once, enforced --------------------------------------------------------

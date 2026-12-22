@@ -34,10 +34,10 @@ def resolve_path(path) -> Path:
 def run_dir(config: Config) -> Path:
     """Where one run's checkpoint, history and evaluation outputs live:
 
-        {output_dir}/{experiment}/{fold}/{spatial}-{temporal}-s{seed}/
+        {output_dir}/{experiment}/{fold}/{spatial}-{temporal}-{depth}-s{seed}/
 
     Every component of a run's identity is in the path, so no two runs
-    (configuration, seed or fold) can overwrite each other's files.
+    (configuration, depth, seed or fold) can overwrite each other's files.
     """
     return resolve_path(config.output_dir) / config.experiment / config.fold / config.run_name
 

@@ -6,6 +6,10 @@ as a function of clip length.
     python benchmark.py --device cpu --threads 4
     python benchmark.py --summarize                 # rebuild summary + figures only
 
+Each arm is measured at the depth tuning chose for it (tuning/chosen_depths.json),
+the depth of the main grid. --depth N2-Ls1-Lt1 measures every arm at one
+explicit depth instead (with --out elsewhere, so the final numbers stay intact).
+
 Run it with nothing else using the machine (no training on either GPU), so the
 timings measure the model and not contention.
 
@@ -77,6 +81,7 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils.flop_counter import FlopCounterMode, sdpa_flop_count
 
 from config import SPATIAL_CELLS, TEMPORAL_CELLS, Config
+from tuning import CHOSEN_DEPTHS, load_chosen_depth, parse_depth
 from runtime import build_model, git_info, resolve_device, resolve_path, use_strict_fp32
 
 REPO = Path(__file__).resolve().parent
@@ -277,7 +282,7 @@ def measure_arm(spatial: str, temporal: str, device: torch.device, threads: int 
         "device_kind": device.type, "device_name": device_name(device),
         "threads": settings["threads"] if device.type == "cpu" else "",
         "params_total": params, "weights_mib": params * 4 / 2**20,
-        "n_blocks": config.n_blocks, "L_spatial": config.L_spatial,
+        "depth": config.depth_label, "n_blocks": config.n_blocks, "L_spatial": config.L_spatial,
         "L_temporal": config.L_temporal, "hidden": config.hidden, "n_heads": config.n_heads,
         "warmup": warmup, "passes": passes, "repeats": repeats,
         "timer": "cuda_events" if device.type == "cuda" else "perf_counter",
@@ -325,6 +330,8 @@ def summarize(cost: pd.DataFrame, lengths: np.ndarray) -> pd.DataFrame:
         T = g["T"].to_numpy(dtype=float)
         row = dict(zip(group_keys, key))
         row["params_total"] = int(g["params_total"].iloc[0])
+        if "depth" in g:
+            row["depth"] = g["depth"].iloc[0]
         for label, t in REPORT_LENGTHS.items():
             hit = g[g["T"] == t]
             row[f"gflops_T{t}"] = float(hit["flops"].iloc[0]) / 1e9 if len(hit) else np.nan
@@ -420,6 +427,9 @@ def main(argv=None):
     parser.add_argument("--warmup", type=int)
     parser.add_argument("--passes", type=int)
     parser.add_argument("--repeats", type=int)
+    parser.add_argument("--depth", default="chosen",
+                        help=f"'chosen' (each arm at its tuned depth, {CHOSEN_DEPTHS}) or an "
+                             "explicit N<blocks>-Ls<L_spatial>-Lt<L_temporal> for every arm")
     parser.add_argument("--out", default="benchmarks")
     parser.add_argument("--summarize", action="store_true", help="only rebuild summary and figures")
     parser.add_argument("--child", action="store_true", help=argparse.SUPPRESS)
@@ -437,6 +447,11 @@ def main(argv=None):
     unknown = sorted(set(arms) - set(ARMS))
     if unknown:
         parser.error(f"unknown arms {unknown}; choose from {ARMS}")
+    try:
+        depths = {arm: (load_chosen_depth(resolve_path(CHOSEN_DEPTHS), arm)
+                        if args.depth == "chosen" else parse_depth(args.depth)) for arm in arms}
+    except (ValueError, FileNotFoundError) as error:
+        parser.error(str(error))
     lengths = [int(t) for t in args.lengths.split(",")]
     warmup, passes, repeats = DEFAULT_COUNTS[device.type]
     warmup = args.warmup if args.warmup is not None else warmup
@@ -446,7 +461,8 @@ def main(argv=None):
     if args.child:
         (arm,) = arms
         spatial, temporal = arm.split("-")
-        rows = measure_arm(spatial, temporal, device, args.threads, lengths, warmup, passes, repeats)
+        rows = measure_arm(spatial, temporal, device, args.threads, lengths, warmup, passes,
+                           repeats, config_overrides=depths[arm])
         write_rows(out_dir / "cost.csv", rows)
         return
 
@@ -457,7 +473,7 @@ def main(argv=None):
         command = [sys.executable, str(Path(__file__).resolve()), "--child", "--arms", arm,
                    "--device", args.device, "--lengths", ",".join(map(str, lengths)),
                    "--warmup", str(warmup), "--passes", str(passes), "--repeats", str(repeats),
-                   "--out", str(out_dir)]
+                   "--out", str(out_dir), "--depth", args.depth]
         if args.threads is not None:
             command += ["--threads", str(args.threads)]
         subprocess.run(command, check=True, env={**os.environ, "PYTHONUNBUFFERED": "1"})

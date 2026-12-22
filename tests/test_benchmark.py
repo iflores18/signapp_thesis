@@ -177,7 +177,7 @@ def test_default_grid_covers_every_clip_in_the_dataset():
     assert set(benchmark.REPORT_LENGTHS.values()) <= set(benchmark.LENGTHS)
 
 
-def test_parent_runs_each_arm_in_its_own_subprocess(tmp_path, monkeypatch):
+def test_parent_runs_each_arm_in_its_own_subprocess(tmp_path, monkeypatch, chosen_depths):
     calls = []
     monkeypatch.setattr(benchmark.subprocess, "run", lambda cmd, **kw: calls.append(cmd))
     monkeypatch.setattr(benchmark, "write_summary", lambda out: pd.DataFrame())

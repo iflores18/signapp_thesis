@@ -145,7 +145,7 @@ class WandbLogger:
     aggregate in the UI and the four groups sit side by side. job_type is the
     experiment, and the tags carry the experiment and both cell names for
     filtering, plus "edges-{edge set}" ("edges-all" for the main grid). The
-    run name is "{spatial}-{temporal}-s{seed}", prefixed with
+    run name is "{spatial}-{temporal}-{depth}-s{seed}", prefixed with
     "f{fold}-" for a cross-validation fold, and the fold is a tag too, so one
     group holds every fold and seed of a configuration.
     """
@@ -161,7 +161,8 @@ class WandbLogger:
             project=c.wandb_project, mode=c.wandb_mode, dir=str(self.run_dir),
             group=f"{c.experiment}/{c.spatial}-{c.temporal}", job_type=c.experiment,
             name=c.run_name if c.fold == "fixed" else f"f{c.fold}-{c.run_name}",
-            tags=[c.experiment, c.spatial, c.temporal, f"fold-{c.fold}", f"edges-{c.edge_set}"],
+            tags=[c.experiment, c.spatial, c.temporal, f"fold-{c.fold}", f"edges-{c.edge_set}",
+                  f"depth-{c.depth_label}", *(["tuning"] if c.tuning else [])],
             config=run_config,
         )
 
@@ -195,6 +196,7 @@ def train(config: Config, logger=None) -> dict:
         **config.to_dict(),
         "t_max": config.t_max,
         "edge_set": config.edge_set,
+        "depth": config.depth_label,
         "n_edges": len(build_edges(**config.edge_flags)),
         "spatial_cell": SPATIAL[config.spatial].__name__,
         "temporal_cell": TEMPORAL[config.temporal].__name__,

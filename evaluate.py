@@ -5,7 +5,7 @@ during training and a test number afterwards come from the same code.
 
 Command line:
 
-    python evaluate.py runs/main-grid/fixed/gcn-transformer-s0/best.pt --split test
+    python evaluate.py runs/main-grid/0/gcn-transformer-N2-Ls1-Lt1-s0/best.pt --split test
 
 writes, next to the checkpoint (or to --out-dir):
 
@@ -27,7 +27,7 @@ aggregate above can be recomputed from them, and so can what the aggregates
 cannot give: paired tests between configurations on the same clips (McNemar),
 per-signer comparisons (Wilcoxon), any breakdown -- all without retraining.
 
-Layout: runs live at {output_dir}/{experiment}/{fold}/{spatial}-{temporal}-s{seed}/
+Layout: runs live at {output_dir}/{experiment}/{fold}/{spatial}-{temporal}-{depth}-s{seed}/
 (runtime.run_dir), so each (experiment, fold, configuration, seed) has its own
 prediction files. `load_predictions(root)` gathers every file under a root into
 one table, without being told what was run, and rejects any clip that appears
@@ -156,18 +156,21 @@ def evaluate_split(model, dataset: SkeletonDataset, device, batch_size: int) -> 
     }
 
 
-PREDICTIONS_FORMAT = "signapp-predictions/1"
-PREDICTION_ID_COLUMNS = ("experiment", "spatial", "temporal", "seed", "fold", "split",
+# /2 (2026-12-21) adds the depth column.
+PREDICTIONS_FORMAT = "signapp-predictions/2"
+PREDICTION_ID_COLUMNS = ("experiment", "spatial", "temporal", "depth", "seed", "fold", "split",
                          "checkpoint_epoch", "git_commit")
 PREDICTION_COLUMNS = ("clip_id", "signer", "true_label", "true_label_name", "pred_label",
                       "pred_label_name", "correct")
 # The key under which every clip appears exactly once across all prediction files.
-PREDICTION_KEY = ("experiment", "fold", "spatial", "temporal", "seed", "split", "clip_id")
+PREDICTION_KEY = ("experiment", "fold", "spatial", "temporal", "depth", "seed", "split",
+                  "clip_id")
 
 COLUMN_DESCRIPTIONS = {
     "experiment": "experiment name (Config.experiment); groups runs that belong together",
     "spatial": "spatial cell of the configuration: gcn or gat",
     "temporal": "temporal cell of the configuration: transformer or bilstm",
+    "depth": "n_blocks, L_spatial, L_temporal of the model, as N2-Ls1-Lt1 (Config.depth_label)",
     "seed": "random seed of the training run",
     "fold": "which data split / held-out fold produced this run (Config.fold)",
     "split": "which split of that fold was evaluated: train, val or test",
@@ -288,6 +291,10 @@ def evaluate_checkpoint(checkpoint_path, split: str = "test", dataset_dir=None,
     use_strict_fp32()
     model, checkpoint = load_checkpoint(checkpoint_path, device)
     config = checkpoint["config"]
+    if split == "test" and config.get("tuning"):
+        raise ValueError(
+            f"{checkpoint_path} is a depth-tuning run: tuning chooses on validation data, and "
+            "evaluating it on the test split would let the test signers influence the choice")
     dataset = SkeletonDataset(resolve_path(dataset_dir or config["dataset_dir"]), split,
                               config.get("fold", Config.fold),
                               resolve_path(config.get("folds_file", Config.folds_file)))
@@ -325,7 +332,8 @@ def evaluate_checkpoint(checkpoint_path, split: str = "test", dataset_dir=None,
     predictions_path = out_dir / f"predictions_{split}.csv"
     write_predictions(predictions_path, dataset, logits, labels, {
         "experiment": config["experiment"], "spatial": config["spatial"],
-        "temporal": config["temporal"], "seed": config["seed"], "fold": config.get("fold", Config.fold),
+        "temporal": config["temporal"], "depth": Config(**config).depth_label,
+        "seed": config["seed"], "fold": config.get("fold", Config.fold),
         "split": split, "checkpoint_epoch": checkpoint["epoch"],
         "git_commit": checkpoint.get("git_commit"),
     }, metadata={

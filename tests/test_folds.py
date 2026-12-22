@@ -200,7 +200,7 @@ def test_training_and_evaluation_on_a_fold_keep_signers_apart(cv_data, tmp_path)
     assert set(report["per_signer"]) == set(roles["test"])
 
 
-def test_main_trains_a_fold_and_writes_its_test_predictions(cv_data, tmp_path, monkeypatch):
+def test_main_trains_a_fold_and_writes_its_test_predictions(cv_data, tmp_path, monkeypatch, chosen_depths):
     """main.py: one command trains fold 2 and leaves per-clip test predictions
     for exactly that fold's test signers next to the checkpoint."""
     import dataclasses

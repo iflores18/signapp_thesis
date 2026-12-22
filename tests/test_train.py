@@ -356,7 +356,7 @@ def test_wandb_logger_end_to_end_in_disabled_mode(dataset_dir, tmp_path, monkeyp
 
     assert captured["mode"] == "disabled"
     assert captured["group"] == "main-grid/gcn-bilstm"
-    assert captured["name"] == "gcn-bilstm-s5" and captured["job_type"] == "main-grid"
+    assert captured["name"] == "gcn-bilstm-N2-Ls1-Lt1-s5" and captured["job_type"] == "main-grid"
     assert captured["config"]["seed"] == 5 and captured["config"]["git_commit"]
 
 
@@ -379,7 +379,7 @@ def test_resolve_device_accepts_names_and_rejects_bad_ones(monkeypatch):
         resolve_device("cuda:2")
 
 
-def test_main_passes_device_to_config(monkeypatch):
+def test_main_passes_device_to_config(monkeypatch, chosen_depths):
     import main as main_module
 
     seen = {}

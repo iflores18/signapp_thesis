@@ -15,6 +15,19 @@ because the run directory does not encode the edge set:
     python main.py --spatial gcn --temporal transformer --fold 0 \
         --edges bone --experiment ablation-edges-bone
 
+Depth: --depth "chosen" (the default) uses the depth that depth tuning chose for
+this arm (tuning/chosen_depths.json). An explicit depth such as N3-Ls1-Lt1
+(n_blocks, L_spatial, L_temporal) is for pilots and tuning runs; the main grid
+refuses any depth but the chosen one.
+
+Depth tuning: --tuning marks a run as a tuning candidate. It needs an explicit
+--depth, a numbered fold and its own --experiment, and never touches the test
+split (evaluate.py also refuses split=test for such a checkpoint):
+
+    python main.py --spatial gcn --temporal transformer --fold 0 \
+        --depth N3-Ls1-Lt1 --tuning --experiment tuning-depth
+    python tuning.py --experiment tuning-depth      # apply the rule, write the choice
+
 Batch size lives here and in Config only. No module takes it as a constructor
 argument -- N is read from the tensor at runtime.
 """
@@ -23,7 +36,9 @@ import argparse
 
 from config import EDGE_GROUPS, SPATIAL_CELLS, TEMPORAL_CELLS, Config
 from evaluate import evaluate_checkpoint
+from runtime import resolve_path
 from train import train
+from tuning import CHOSEN_DEPTHS, load_chosen_depth, parse_depth
 
 
 def parse_edges(text: str) -> dict:
@@ -56,6 +71,13 @@ def main(argv=None):
     parser.add_argument("--edges", default="all",
                         help="semantic edge groups on top of the bone edges: 'all' (default), "
                              f"'bone', or a comma-separated subset of {', '.join(EDGE_GROUPS)}")
+    parser.add_argument("--depth", default="chosen",
+                        help="'chosen' (default: the depth tuning chose for this arm, "
+                             f"{CHOSEN_DEPTHS}) or an explicit N<blocks>-Ls<L_spatial>-Lt<L_temporal> "
+                             "such as N2-Ls1-Lt1, for pilots and tuning runs")
+    parser.add_argument("--tuning", action="store_true",
+                        help="depth-tuning run: needs an explicit --depth, a numbered --fold and "
+                             "its own --experiment; never evaluates the test split")
     parser.add_argument("--device", default=Config.device,
                         help="'auto' (CUDA if available, else CPU), 'cpu', 'cuda', or a specific "
                              "GPU such as 'cuda:1' (default: %(default)s)")
@@ -73,17 +95,41 @@ def main(argv=None):
                      f"(not '{Config.experiment}'), or its runs would share the main grid's "
                      "run directories")
 
+    arm = f"{args.spatial}-{args.temporal}"
+    chosen_path = resolve_path(CHOSEN_DEPTHS)
+    if args.tuning:
+        if args.depth == "chosen":
+            parser.error("--tuning needs an explicit --depth (the candidate being tuned)")
+        if args.experiment == Config.experiment:
+            parser.error(f"--tuning runs need their own --experiment (not '{Config.experiment}')")
+        if str(args.fold) == "fixed":
+            parser.error("--tuning needs a numbered --fold: the rule averages over folds")
+    try:
+        depth = (load_chosen_depth(chosen_path, arm) if args.depth == "chosen"
+                 else parse_depth(args.depth))
+    except (ValueError, FileNotFoundError) as error:
+        parser.error(str(error))
+    if args.experiment == Config.experiment:
+        try:
+            chosen = load_chosen_depth(chosen_path, arm)
+        except (ValueError, FileNotFoundError) as error:
+            parser.error(f"the main grid runs at the tuned depth only: {error}")
+        if depth != chosen:
+            parser.error(f"--depth {args.depth} is not the depth chosen for {arm} "
+                         f"({chosen}); the main grid runs at the tuned depth only. Give other "
+                         "depths their own --experiment")
+
     config = Config(spatial=args.spatial, temporal=args.temporal, seed=args.seed,
                     fold=args.fold, folds_file=args.folds_file,
                     dataset_dir=args.dataset_dir, output_dir=args.output_dir,
                     experiment=args.experiment, wandb_mode=args.wandb_mode,
-                    device=args.device, **edges)
+                    device=args.device, tuning=args.tuning, **depth, **edges)
     result = train(config)
     print(f"{config.run_name} (fold {config.fold}, edges {config.edge_set}): best val acc {result['best_val_acc']:.3f} at epoch "
           f"{result['best_epoch']}; ran {result['epochs_run']} epochs"
           f"{' (early stop)' if result['stopped_early'] else ''}; "
           f"checkpoint {result['checkpoint']}")
-    if not args.no_test:
+    if not (args.no_test or args.tuning):
         report = evaluate_checkpoint(result["checkpoint"], "test", device=config.device)
         print(f"test ({len(report['per_signer'])} signers): top-1 {report['top1']:.3f}, "
               f"top-5 {report['top5']:.3f}")

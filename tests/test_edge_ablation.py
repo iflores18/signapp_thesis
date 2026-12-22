@@ -150,13 +150,13 @@ def test_parse_edges_rejects_unknown_groups(text):
         main_module.parse_edges(text)
 
 
-def test_main_refuses_an_ablation_under_the_main_grid_name(monkeypatch):
+def test_main_refuses_an_ablation_under_the_main_grid_name(monkeypatch, chosen_depths):
     monkeypatch.setattr(main_module, "train", lambda config: pytest.fail("must not train"))
     with pytest.raises(SystemExit):
         main_module.main(["--edges", "bone", "--no-test"])
 
 
-def test_main_passes_the_edge_set_to_config(monkeypatch):
+def test_main_passes_the_edge_set_to_config(monkeypatch, chosen_depths):
     seen = {}
 
     def fake_train(config):

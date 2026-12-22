@@ -110,6 +110,9 @@ class Config:
     #             every signer is in every split. Signer-dependent; for pilots.
     fold: str = "fixed"
     folds_file: str = "dataset_stats/folds.json"
+    # Depth-tuning run (main.py --tuning): selects a depth on validation data,
+    # so evaluate.py refuses to evaluate its checkpoint on the test split.
+    tuning: bool = False
     wandb_project: str = "signapp"
     wandb_mode: str = "online"      # "online", "offline" or "disabled"
 
@@ -140,8 +143,15 @@ class Config:
         return "+".join(["bone", *on])
 
     @property
+    def depth_label(self) -> str:
+        """n_blocks, L_spatial, L_temporal as "N2-Ls1-Lt1"."""
+        return f"N{self.n_blocks}-Ls{self.L_spatial}-Lt{self.L_temporal}"
+
+    @property
     def run_name(self) -> str:
-        return f"{self.spatial}-{self.temporal}-s{self.seed}"
+        # Depth is part of the name: tuning runs of one arm at several depths
+        # share an experiment and a fold, and must not overwrite each other.
+        return f"{self.spatial}-{self.temporal}-{self.depth_label}-s{self.seed}"
 
     def to_dict(self) -> dict:
         return asdict(self)
