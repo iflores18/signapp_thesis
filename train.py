@@ -50,6 +50,7 @@ from runtime import (
     run_dir as run_directory,
     save_checkpoint,
     seed_everything,
+    use_strict_fp32,
 )
 
 
@@ -179,6 +180,7 @@ def train(config: Config, logger=None) -> dict:
     finish(); it defaults to a WandbLogger.
     """
     seed_everything(config.seed, config.deterministic)
+    precision = use_strict_fp32()
     run = build_run(config)
     run_dir = run_directory(config)
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -201,6 +203,7 @@ def train(config: Config, logger=None) -> dict:
         "folds_sha256": (None if config.fold == "fixed"
                          else file_sha256(resolve_path(config.folds_file))),
         "device_type": run.device.type,
+        **precision,
         "torch_version": torch.__version__,
     }
     logger.start(run_config)

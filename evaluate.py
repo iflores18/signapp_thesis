@@ -49,7 +49,7 @@ from torch.utils.data import DataLoader
 
 from config import Config
 from data import SkeletonDataset, collate_fn
-from runtime import load_checkpoint, parameter_counts, resolve_device, resolve_path
+from runtime import load_checkpoint, parameter_counts, resolve_device, resolve_path, use_strict_fp32
 
 TOP_K = 5
 
@@ -285,6 +285,7 @@ def evaluate_checkpoint(checkpoint_path, split: str = "test", dataset_dir=None,
                         out_dir=None, device: str = "auto", batch_size: int | None = None) -> dict:
     """Load a checkpoint, evaluate one split, and write the results to disk."""
     device = resolve_device(device)
+    use_strict_fp32()
     model, checkpoint = load_checkpoint(checkpoint_path, device)
     config = checkpoint["config"]
     dataset = SkeletonDataset(resolve_path(dataset_dir or config["dataset_dir"]), split,

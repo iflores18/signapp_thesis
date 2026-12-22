@@ -81,6 +81,26 @@ def seed_everything(seed: int, deterministic: bool) -> None:
     torch.backends.cudnn.benchmark = not deterministic
 
 
+def use_strict_fp32() -> dict:
+    """Full IEEE FP32 for every float32 kernel, on every arm.
+
+    PyTorch 2.14's defaults let cuDNN convolutions and cuDNN RNNs use TF32 on
+    Ampere and newer GPUs while matmuls stay in full FP32, so on the RTX GPU the
+    Transformer arm's Conv1d and the BiLSTM would run at lower precision than
+    the GCN/GAT products: a precision difference between the arms. Decided
+    2026-12-21: full FP32 everywhere, for training, evaluation and the cost
+    benchmark. No effect on CPU. Returns the settings, read back, for the record.
+    """
+    torch.backends.cuda.matmul.fp32_precision = "ieee"
+    torch.backends.cudnn.conv.fp32_precision = "ieee"
+    torch.backends.cudnn.rnn.fp32_precision = "ieee"
+    return {
+        "fp32_matmul": torch.backends.cuda.matmul.fp32_precision,
+        "fp32_cudnn_conv": torch.backends.cudnn.conv.fp32_precision,
+        "fp32_cudnn_rnn": torch.backends.cudnn.rnn.fp32_precision,
+    }
+
+
 def build_model(config: Config, n_classes: int) -> STModel:
     """The STModel for `config`'s two arms. Every other argument is shared by
     all four configurations. The graph is the default from models/graph.py:

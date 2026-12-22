@@ -394,3 +394,27 @@ def test_main_passes_device_to_config(monkeypatch):
     assert seen["device"] == "cuda:1"
     main_module.main(["--no-test", "--wandb-mode", "disabled"])
     assert seen["device"] == "auto"
+
+
+# --- numerical precision ------------------------------------------------------------
+
+
+def test_training_runs_and_records_strict_fp32(dataset_dir, tmp_path):
+    """Every arm trains in full IEEE FP32: PyTorch's TF32 default for cuDNN
+    convolutions and RNNs would put the Transformer's Conv1d and the BiLSTM at
+    lower precision than the GCN/GAT products on an RTX GPU."""
+    backends = torch.backends
+    saved = (backends.cuda.matmul.fp32_precision, backends.cudnn.conv.fp32_precision,
+             backends.cudnn.rnn.fp32_precision)
+    try:
+        backends.cudnn.conv.fp32_precision = "tf32"
+        backends.cudnn.rnn.fp32_precision = "tf32"
+        logger = RecordingLogger()
+        train(make_config(dataset_dir, tmp_path, epochs=1), logger=logger)
+        assert (backends.cuda.matmul.fp32_precision, backends.cudnn.conv.fp32_precision,
+                backends.cudnn.rnn.fp32_precision) == ("ieee", "ieee", "ieee")
+        assert {k: logger.config[k] for k in ("fp32_matmul", "fp32_cudnn_conv", "fp32_cudnn_rnn")} \
+            == {"fp32_matmul": "ieee", "fp32_cudnn_conv": "ieee", "fp32_cudnn_rnn": "ieee"}
+    finally:
+        (backends.cuda.matmul.fp32_precision, backends.cudnn.conv.fp32_precision,
+         backends.cudnn.rnn.fp32_precision) = saved

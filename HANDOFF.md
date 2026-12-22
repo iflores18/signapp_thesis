@@ -180,6 +180,13 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
       Each run trains, then evaluates its best checkpoint on that fold's test signers. It writes `best.pt`, `history.json`, `summary.json`, `predictions_test.csv` / `.json`, `eval_test.json` and the confusion matrix to `runs\<experiment>\<fold>\<spatial>-<temporal>-s<seed>\`. For a first check of the setup, use `--experiment pilot` so pilot runs stay apart from the real ones.
       **Choosing a GPU:** `--device cuda:0` or `--device cuda:1` (default `auto` = CUDA's current device, normally GPU 0; `cpu` also works). The numbering is CUDA's, which normally matches `nvidia-smi`. With two GPUs, two PowerShell windows can share the grid, e.g. folds 0–2 on `cuda:0` and folds 3–4 on `cuda:1`. A GPU index that does not exist fails at start-up.
   11. **Later code changes:** `git pull`, then `uv sync`.
+  12. **Inference cost** (once per arm, not per run; nothing else may be using either GPU):
+      ```powershell
+      uv run python benchmark.py --device cuda:0
+      uv run python benchmark.py --device cpu --threads 1
+      uv run python benchmark.py --device cpu --threads 4
+      ```
+      Results go to `benchmarks\` (`cost.csv`, `summary.csv`, `figures\`); see *Inference cost: `benchmark.py`*. The GPU sweep takes a few minutes; each CPU sweep roughly 5–15 minutes per arm.
 - **CPU and GPU runs differ slightly:** the same seed gives slightly different numbers on CPU and GPU, because their floating-point arithmetic differs. Compare arms only within one device.
 - **Untested on CUDA:** `deterministic=True`. If a run stops with an error about a missing deterministic implementation, that is a decision to make, not a bug.
 - **Splitting the dependencies is still possible:** if training ever moves to a machine where mediapipe is unwanted, split them into two conflicting uv groups (extraction and training). Not needed now: mediapipe 0.10.21 installs on Windows and Linux.
@@ -341,6 +348,18 @@ Per fold: about 1,340–1,390 training clips (15–16 signers), 436–480 valida
 - `figures/`: clips per signer (coloured by group), signer × sign heatmap, clips per sign, clip length (frames and seconds), length by sign, group × sign balance, frame rate and resolution.
 
 Video properties come from `analysis_cache/video_probe.csv` (from `dataset_analysis.ipynb`). P_31's nine videos were replaced on 2026-12-13 after that probe ran (now `Video Project 28/32.mp4`, H.264 1920x1080 at 30 fps, all distinct files), so the script reads those from `videos_dataset/` directly.
+
+## Inference cost: `benchmark.py` (built 2026-12-21)
+
+Cost depends on the architecture only, not on trained weights, fold or seed, so it is measured once per arm by a separate script rather than inside the training runs. Protocol adapted from the user's earlier comparative study (one subprocess per model, warm-up, median of repeat medians, strict FP32, batch 1), with three changes for this project:
+
+- **Clip length is a variable.** Deployment classifies a whole sign once it ends (no arm can answer earlier: BiLSTM backward pass, full attention, pooling over all frames), so latency = one batch-1 forward pass over the full clip, and it depends on T. Every metric is measured on a grid of T = 24, 40, 60, 79, 100, 125, 143, 175, 200, 235, 271 (shortest clip to longest), with random input and every frame real; nothing is clipped or padded. The cost table reports T = 79 (median) and 143 (95th percentile), plus 271 (longest), and the **expected** latency and FLOPs over the dataset's 2,263 clip lengths (curve interpolated, averaged; left empty if the grid does not cover every clip).
+- **CPU as well as GPU.** The target is phones; a desktop GPU at batch 1 mostly measures kernel-launch overhead. CPU runs use a fixed thread count (1 and 4) and fewer passes (5 warm-up, 30 timed, 5 repeats; GPU 20/100/5). No real phone measurement: a limitation to state in the thesis.
+- **FLOPs with the built-in `FlopCounterMode`**, not fvcore. Convention FLOPs = 2 × MACs (fvcore numbers are half). The counter counts **zero** for the LSTM kernel (`mkldnn_rnn_layer`), the fused Transformer fast path and CPU attention; formulas are registered for the LSTM and attention kernels, counting runs with the fast path off, and it fails if any other matrix-product kernel goes uncounted. `tests/test_benchmark.py` checks the temporal FLOPs against hand formulas at three lengths.
+
+Settings, as deployed: deterministic algorithms off, `cudnn.benchmark` off, strict FP32 (`fp32_precision = "ieee"` for matmuls, cuDNN convolutions and cuDNN RNNs), PyTorch's fused fast paths allowed. Every row records the settings, warm-up/passes/repeats, device name, torch/CUDA/cuDNN versions and git commit. Re-running an arm replaces only that arm's rows.
+
+**Decision (2026-12-21): full FP32 everywhere.** In torch 2.14, `torch.backends.cudnn.conv.fp32_precision` and `torch.backends.cudnn.rnn.fp32_precision` default to `"tf32"` while matmuls default to full FP32, so on the RTX GPU the Transformer arm's `Conv1d` and the BiLSTM would have trained at lower precision than the GCN/GAT products. `runtime.use_strict_fp32()` sets all three to `"ieee"`; training, evaluation and the benchmark all call it, and each run logs the settings (`fp32_matmul`, `fp32_cudnn_conv`, `fp32_cudnn_rnn`). Cost: somewhat slower GPU training.
 
 ## Decision: spatial dropout 0.2
 
