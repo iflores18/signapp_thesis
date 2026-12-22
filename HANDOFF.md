@@ -1,15 +1,24 @@
 # signapp — status report and handoff
 
-**Current status (2026-12-21, branch `test/audit-gaps`, code as of `9d72e97`, pushed; about 20 commits ahead of `main`, not merged).** Everything needed for the thesis experiments is built and tested (365 tests pass): the full dataset is extracted (2,263 clips, 26 signers), the evaluation protocol is decided and implemented (signer-group cross-validation, 5 folds), training and evaluation write per-clip predictions, and a separate benchmark measures inference cost. **No real training run has happened yet**: training is meant for the Windows GPU computer (RTX 50-series), following *Setup on the GPU computer* below. This machine's CPU needs about 42 minutes per epoch.
+**Current status (2026-12-21, branch `test/audit-gaps`, code as of `514fcae`, pushed; 24 commits ahead of `main`, not merged).** Everything needed for the thesis experiments is built and tested (365 tests pass):
+- the full dataset is extracted (2,263 clips, 26 signers);
+- the evaluation protocol is decided and implemented (signer-group cross-validation, 5 folds);
+- training and evaluation write per-clip predictions;
+- a separate benchmark measures inference cost;
+- the depth is tuned per arm on validation data under a rule fixed in advance;
+- both ablations, the edge set and the trust channel, are wired.
+
+**Still to decide:** the depth candidates and the number of seeds, both after the pilot shows how long one run takes. **No real training run has happened yet**: training is meant for the Windows GPU computer (RTX 50-series), following *Setup on the GPU computer* below. This machine's CPU needs about 42 minutes per epoch.
 
 History: written against `89d26f2` (2026-10-17); updated 2026-12-09 (test audit, §7 retired), 2026-12-10 (`data.py`, training, evaluation), 2026-12-13 (dataset analysis), 2026-12-17 (full extraction), 2026-12-20 (cross-validation, dataset statistics), 2026-12-21 (`--device`, benchmark, full FP32, edge-set ablation, depth tuning, trust-channel ablation).
 
 ## Project in one paragraph
 
-Isolated sign language recognition (ISLR) for Panamanian Sign Language (LSP), for a thesis. Input is MediaPipe Holistic keypoints. The thesis compares **2 spatial modules (GCN, GAT) × 2 temporal modules (Transformer, BiLSTM)** inside one interleaved model, `(Spatial → Temporal) × N → pooling → linear head`, and also looks at computational cost. Planned ablations:
-- the edge set (bone edges only vs. bone plus semantic shortcuts)
-- the depth arrangement (`n_blocks` vs. `L_spatial` / `L_temporal`): **tuned** per arm on validation data before the main grid, not an ablation (see *Depth tuning*)
-- the trust channel (on vs. off)
+Isolated sign language recognition (ISLR) for Panamanian Sign Language (LSP), for a thesis. Input is MediaPipe Holistic keypoints. The thesis compares **2 spatial modules (GCN, GAT) × 2 temporal modules (Transformer, BiLSTM)** inside one interleaved model, `(Spatial → Temporal) × N → pooling → linear head`, and also looks at computational cost.
+- **Depth** (`n_blocks`, `L_spatial`, `L_temporal`) is **tuned** per arm on validation data before the main grid; it is not an ablation (see *Depth tuning*).
+- **Ablations**, analysis only, run at the chosen depths and both wired:
+  - the edge set: bone edges only vs. bone plus semantic shortcuts (`--edges`);
+  - the trust channel: on vs. off (`--no-trust`).
 
 **Design rule that runs through the whole codebase:** the four configurations must differ *only* in the module being compared. Shared behaviour (seams, masking, residual, LayerNorm, adjacency) lives in one place so the arms can't drift apart. Keep to this rule; the docstrings explain each case.
 
@@ -72,10 +81,10 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\`: `videos_datase
   - batch size 32, cross-entropy;
   - `spatial_dropout` 0.2 for both spatial cells (decided), `temporal_dropout` 0.1: Vaswani et al. (2017)'s base-model rate and PyTorch's default for `nn.TransformerEncoderLayer` (verify the paper's value, §5.4, before it reaches the thesis).
 
-  It also holds the arms (`spatial`, `temporal`), `seed`, `deterministic`, paths and the wandb settings. **Only `spatial` and `temporal` differ between the four configurations**; tests check that.
+  It also holds the arms (`spatial`, `temporal`), the depth (`n_blocks`, `L_spatial`, `L_temporal`), the ablation switches (`edges_*`, `trust_channel`), `fold`, `tuning`, `seed`, `deterministic`, paths and the wandb settings. **Every training hyperparameter is shared by the four configurations**; tests check that. The depth is the one deliberate exception: after tuning each arm runs at its own (see *Depth tuning*).
 - **`runtime.py`** holds what both entry points need:
   - `seed_everything` seeds Python, NumPy, torch and CUDA, and calls `torch.use_deterministic_algorithms`;
-  - `build_model` builds the model, using the default graph with all 118 edges;
+  - `build_model` builds the model from the config, including its edge set (118 edges with every group on);
   - `parameter_counts` gives spatial / temporal / seam / head / total;
   - `git_info` gives the commit and whether the tree had uncommitted changes;
   - `save_checkpoint` and `load_checkpoint` save and load; checkpoints load with `weights_only=True`.
@@ -84,35 +93,35 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\`: `videos_datase
   - Each epoch it trains, then validates with `evaluate.evaluate`, so validation and test numbers come from the same code.
   - **Checkpoint:** the best validation accuracy, not the last epoch. Ties go to the lower validation loss, then to the earlier epoch.
   - **Early stopping:** stop after 10 consecutive epochs without a strictly new validation-loss minimum.
-  - It writes `best.pt`, `history.json` and `summary.json` to `runs/{experiment}/{fold}/{spatial}-{temporal}-s{seed}/` (`runtime.run_dir`). Every part of a run's identity is in the path, so no two runs (configuration, seed or fold) can overwrite each other.
+  - It writes `best.pt`, `history.json` and `summary.json` to `runs/{experiment}/{fold}/{spatial}-{temporal}-{depth}-s{seed}/` (`runtime.run_dir`; depth as `N2-Ls1-Lt1`). Configuration, depth, seed and fold are in the path, so those runs cannot overwrite each other. Edge set and trust are not in the path, which is why each ablation needs its own `--experiment` (`main.py` enforces it).
   - `best.pt` contains the weights, config, epoch, validation metrics, class names, git commit and the training-time computational metrics.
 - **`evaluate.py`**:
   - `evaluate(model, loader, device)` returns `(loss, top1, top5)`. Accuracies are exact ratios of integer counts; until 2026-12-10 they were float32 means, which reported 2/3 as 0.6666666865 and disagreed with the predictions file.
   - `evaluate_checkpoint(path, split)` **always** writes `predictions_{split}.csv`, the primary output, next to the checkpoint. It has no option to skip it and no dependency on wandb.
     - **Rows:** one per clip, exactly once; padded frames produce no rows.
-    - **Columns:** the run identity (experiment, spatial, temporal, seed, fold, split, checkpoint_epoch, git_commit), `clip_id`, `signer`, `true_label` / `pred_label` (class index) with `true_label_name` / `pred_label_name`, `correct`, and one `logit:<class>` column per class. Logits are written with 9 significant digits, which round-trips float32 exactly, so top-5, calibration and ranking need no checkpoint reload.
+    - **Columns:** the run identity (experiment, spatial, temporal, depth, seed, fold, split, checkpoint_epoch, git_commit), `clip_id`, `signer`, `true_label` / `pred_label` (class index) with `true_label_name` / `pred_label_name`, `correct`, and one `logit:<class>` column per class. Logits are written with 9 significant digits, which round-trips float32 exactly, so top-5, calibration and ranking need no checkpoint reload.
     - **Sidecar `predictions_{split}.json`:** the format tag (`signapp-predictions/2`; /2 added the `depth` column), what each column means, the class order, the run identity, the checkpoint, the dataset file, the full training config, headline metrics and package versions. The CSV can be read without the training code.
     - **Exactly once is enforced:** duplicate clip ids are rejected before writing, the file is read back and checked after writing, and `SkeletonDataset` rejects duplicate ids when it loads.
     - **Format choice:** one CSV plus sidecar per (experiment, fold, configuration, seed, split), in the run directory. CSV opens in anything and needs no new dependency, and each row repeats its identity, so files simply concatenate. Logits stay in the same file rather than a separate one: a second file would have to be re-aligned row by row, which is the failure the exactly-once checks exist to prevent, and 10 logit columns keep the file readable.
-    - **Loading everything:** `evaluate.load_predictions(root)` gathers every `predictions_*.csv` under a root into one pandas table, with no list of what was run. It checks each sidecar's format and rejects any clip that appears twice for the same (experiment, fold, spatial, temporal, seed, split).
+    - **Loading everything:** `evaluate.load_predictions(root)` gathers every `predictions_*.csv` under a root into one pandas table, with no list of what was run. It checks each sidecar's format and rejects any clip that appears twice for the same (experiment, fold, spatial, temporal, depth, seed, split).
   - It also writes `eval_{split}.json` (per-signer accuracy and computational metrics) and `confusion_{split}.csv` / `.npy` (rows = true class).
   - `fold` comes from `Config.fold`: `"0"`–`"4"` for the signer-group folds, or `"fixed"` for the pipeline's random split (see *Decision: signer-group cross-validation*).
   - Computational metrics: parameters by component, inference latency per clip at batch size 1, and peak GPU memory (None on CPU); the mean epoch time is carried over from training.
-  - Command line: `python evaluate.py <best.pt> --split test`.
+  - Command line: `python evaluate.py <best.pt> --split test`. It refuses `--split test` for a depth-tuning checkpoint, and it rebuilds the data the way the checkpoint was trained (fold, trust channel).
 - **`main.py`**: `python main.py --spatial gat --temporal bilstm --seed 1 --fold 0`. Options: `--fold` (0–4 or `fixed`, default `fixed`), `--folds-file`, `--device` (`auto`, `cpu`, `cuda`, `cuda:N`; an unknown or missing GPU fails at start-up), `--dataset-dir`, `--output-dir`, `--experiment`, `--edges` (edge-set ablation, see below), `--depth` and `--tuning` (see *Depth tuning*), `--no-trust` (trust-channel ablation, see below), `--wandb-mode`, `--no-test`. After training it evaluates the best checkpoint on the fold's test split (never for `--tuning` runs).
 - **wandb:**
-  - logged config: all `Config` fields, `t_max`, the cell class names, the git commit and dirty flag, parameter counts, the device and the torch version, the train and validation signers, the folds file's SHA-256, and the precision settings;
+  - logged config: all `Config` fields, `t_max`, `edge_set`, `n_edges`, `depth`, the cell class names, the git commit and dirty flag, parameter counts, the device and the torch version, the train and validation signers, the folds file's SHA-256, and the precision settings;
   - per epoch: `train/loss`, `train/acc`, `val/loss`, `val/acc`, `val/top5`, `lr` and epoch times;
   - summary: best val acc and loss, best epoch, epochs run, whether it stopped early, mean epoch time, peak GPU memory and parameter counts.
 
   **Grouping:**
   - group: `"{experiment}/{spatial}-{temporal}"`, so the seeds of one configuration aggregate and the four groups sit side by side;
   - job_type: the experiment;
-  - tags: experiment, spatial, temporal, `fold-{fold}`;
-  - run name: `{spatial}-{temporal}-s{seed}`, prefixed `f{fold}-` for a numbered fold.
+  - tags: experiment, spatial, temporal, `fold-{fold}`, `edges-{set}`, `depth-{label}`, `trust-on` / `trust-off`, plus `tuning` for tuning runs;
+  - run name: `{spatial}-{temporal}-{depth}-s{seed}`, prefixed `f{fold}-` for a numbered fold.
 - **Precision:** `runtime.use_strict_fp32()` (training, evaluation and the benchmark) sets full IEEE FP32 for matmuls, cuDNN convolutions and cuDNN RNNs; see *Decision: full FP32 everywhere*.
 - **Determinism:** with `torch.use_deterministic_algorithms(True)`, all four configurations run forward and backward on CPU without any op refusing, and two runs with the same seed give bit-identical histories and weights. **CUDA is untested**: this machine has a CPU-only torch build. `seed_everything` sets `CUBLAS_WORKSPACE_CONFIG`, which CUDA requires for deterministic mode.
-- **Checked on real data** (2026-12-10): all four configurations trained for 3 epochs and were evaluated on test, using the 30-clip real subset in the 300-value layout. Mean epoch time on CPU was 17–28 s for 21 training clips. Parameter counts:
+- **Checked on real data** (2026-12-10): all four configurations trained for 3 epochs and were evaluated on test, using the 30-clip real subset in the 300-value layout. Mean epoch time on CPU was 17–28 s for 21 training clips. Parameter counts at the default depth (N2-Ls1-Lt1; tuning may change them per arm):
 
   | Configuration | Spatial | Temporal | Seam | Head | Total |
   |---|---|---|---|---|---|
@@ -178,12 +187,12 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
       ```powershell
       uv run python main.py --spatial gcn --temporal transformer --seed 0 --fold 0
       ```
-      This needs `tuning\chosen_depths.json`, written by the depth tuning (see *Depth tuning*); until then, use `--experiment pilot --depth N2-Ls1-Lt1`.
+      This needs `tuning\chosen_depths.json`, written by the depth tuning (see *Depth tuning*), and refuses to run without it. **Order:** pilot (`--experiment pilot --depth N2-Ls1-Lt1`) → depth tuning → main grid; see *3. Next steps*.
       Every arm on every fold, one seed (20 runs):
       ```powershell
       foreach ($f in 0..4) { foreach ($s in "gcn","gat") { foreach ($t in "transformer","bilstm") { uv run python main.py --spatial $s --temporal $t --seed 0 --fold $f } } }
       ```
-      Each run trains, then evaluates its best checkpoint on that fold's test signers. It writes `best.pt`, `history.json`, `summary.json`, `predictions_test.csv` / `.json`, `eval_test.json` and the confusion matrix to `runs\<experiment>\<fold>\<spatial>-<temporal>-<depth>-s<seed>\` (depth as `N2-Ls1-Lt1`). For a first check of the setup, use `--experiment pilot` so pilot runs stay apart from the real ones.
+      Each run trains, then evaluates its best checkpoint on that fold's test signers. It writes `best.pt`, `history.json`, `summary.json`, `predictions_test.csv` / `.json`, `eval_test.json` and the confusion matrix to `runs\<experiment>\<fold>\<spatial>-<temporal>-<depth>-s<seed>\` (depth as `N2-Ls1-Lt1`). 
       **Choosing a GPU:** `--device cuda:0` or `--device cuda:1` (default `auto` = CUDA's current device, normally GPU 0; `cpu` also works). The numbering is CUDA's, which normally matches `nvidia-smi`. With two GPUs, two PowerShell windows can share the grid, e.g. folds 0–2 on `cuda:0` and folds 3–4 on `cuda:1`. A GPU index that does not exist fails at start-up.
   11. **Later code changes:** `git pull`, then `uv sync`.
   12. **Inference cost** (once per arm, not per run; nothing else may be using either GPU):
@@ -229,7 +238,7 @@ Run with `.venv/Scripts/python -m pytest -q` on this machine (about 1 minute). `
 
 ## 2. What is still a placeholder
 
-Nothing in the main path: extraction, data loading, cross-validation, training, evaluation, per-clip predictions and the cost benchmark are implemented and tested.
+Nothing in the code: extraction, data loading, cross-validation, training, evaluation, per-clip predictions, the cost benchmark, depth tuning and both ablations are implemented and tested. What remains is running them (section 3) and two decisions that wait for the pilot: the depth candidates and the number of seeds.
 
 **Ablation wiring** (all done 2026-12-21; depth became tuning):
 
@@ -306,7 +315,7 @@ Still open, and not to be picked by an agent: horizontal-flip augmentation (need
 
 ### Stale or inconsistent items
 
-1. **The README is out of date.** It says Python 3.11+ while `pyproject.toml` requires ≥3.12, and its project-structure section is stale. `requirements.txt` may not match `pyproject.toml`.
+1. **The README is out of date.** It says Python 3.11+ while `pyproject.toml` requires ≥3.12, and its project-structure section is stale (no `folds.py`, `benchmark.py`, `tuning.py`, `scripts/dataset_stats.py`). `requirements.txt` may not match `pyproject.toml`.
 2. **Consumers should read `feature_dim`** (written by §6), not `keypoint_dim` (both are 300 now; `keypoint_dim` was a stale 291 until the full run).
 3. **`analysis_cache/video_probe.csv` predates P_31's replaced videos** (2026-12-13); `scripts/dataset_stats.py` reads those nine videos directly. Re-running `dataset_analysis.ipynb` would refresh the cache.
 
@@ -517,6 +526,9 @@ Decisions recorded there:
 - **Resolved: evaluation split size.** Each fold now tests on 436–480 clips (about 0.2 accuracy points per clip), and every clip is tested once across the 5 folds.
 - **Spatial dropout touches the trust channel.** At p = 0.2, during training about a fifth of trust values are zeroed, which the model may read as "landmark absent". The remaining values are scaled by 1/(1 − p) = 1.25, so during training trust also leaves [0, 1] (a detected face or hand reads 1.25). Coordinates zeroed by dropout look like the zero-means-missing convention too. This interaction is known and accepted.
 - **Capacity differs between temporal arms.** At the same width, the Transformer arm has about 3× the BiLSTM arm's temporal parameters (149k vs 50k).
+- **Arms differ in depth after tuning.** Each arm runs at its own tuned depth, so the main comparison is "each module at its tuned depth", not "the same model with one module swapped". The tuning table (`tuning/depth_tuning.csv`, every arm at every depth) shows how much depth alone moves accuracy and should go in the thesis.
+- **Validation is used twice.** Each fold's validation signers serve early stopping and the depth choice, so the reported validation accuracies are slightly optimistic. Test signers are untouched by both.
+- **The no-trust ablation does not hide detection completely.** Undetected landmarks are still 0 in x, y, z, so the model can still infer "missing". What it loses is the graded pose visibility and the explicit face and hand detection flags.
 - **Regularisation differs between temporal arms.** The Transformer cell has dropout inside; a one-layer BiLSTM has none.
 - **Activations differ between spatial arms.** GCN uses ReLU, GAT uses ELU, each following its paper.
 - **No on-device latency.** The target is phones, but cost is measured on a desktop GPU, a desktop CPU at fixed thread counts, and as FLOPs. Only a phone run after export to a mobile runtime would give true on-device latency.
@@ -533,7 +545,7 @@ Done: full extraction (2026-12-17), `data.py`, training and evaluation, per-clip
 3. **Sanity checks:** the first loss should be about ln(10) ≈ 2.30 (confirmed on CPU: 2.299), and each of the four configurations should be able to overfit one batch to about 100% accuracy.
 4. **Fix the depth candidates** in *Depth tuning* (the rule is already fixed), then run the tuning and `tuning.py`, and commit `tuning/`.
 5. **Cost benchmark** (step 12), at the chosen depths, with nothing else running, then commit `benchmarks/`.
-6. **Main grid:** {GCN, GAT} × {Transformer, BiLSTM} × 5 folds × S seeds, with `--experiment main-grid`. Two GPUs can share it (`--device cuda:0` / `cuda:1`).
+6. **Main grid:** {GCN, GAT} × {Transformer, BiLSTM} × 5 folds × S seeds, with `--experiment main-grid`, each arm at its chosen depth (automatic). Two GPUs can share it (`--device cuda:0` / `cuda:1`).
 7. **Ablations** (analysis only; they do not change the main configuration): the edge set (`--edges`) and the trust channel (`--no-trust`), both at the chosen depths. Each runs under its own `--experiment`.
 8. **Analysis:** accuracy as mean ± std over folds and seeds; paired tests from the per-clip predictions pooled over the 5 folds' test sets (McNemar between configurations on the same clips, Wilcoxon over per-signer accuracies); cost table and Pareto plots from `benchmarks/summary.csv`.
 9. **Housekeeping:** update the README; merge `test/audit-gaps` into `main` (e.g. through a pull request).
