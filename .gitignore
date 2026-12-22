@@ -9,3 +9,6 @@ wheels/
 # Virtual environments
 .venv
 .ipynb_checkpoints/
+
+# Training outputs: checkpoints, histories, predictions, wandb files
+runs/
