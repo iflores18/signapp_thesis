@@ -33,6 +33,7 @@ from models.graph import (
 # x, y, z plus the trust channel (per-landmark visibility for pose, a
 # block-detected flag for face and hands).
 N_CHANNELS = 4
+TRUST_CHANNEL = 3       # index of the trust channel within a node
 FEATURE_DIM = N_NODES * N_CHANNELS
 
 

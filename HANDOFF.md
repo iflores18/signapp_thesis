@@ -1,8 +1,8 @@
 # signapp — status report and handoff
 
-**Current status (2026-12-21, branch `test/audit-gaps`, code as of `9d72e97`, pushed; about 20 commits ahead of `main`, not merged).** Everything needed for the thesis experiments is built and tested (356 tests pass): the full dataset is extracted (2,263 clips, 26 signers), the evaluation protocol is decided and implemented (signer-group cross-validation, 5 folds), training and evaluation write per-clip predictions, and a separate benchmark measures inference cost. **No real training run has happened yet**: training is meant for the Windows GPU computer (RTX 50-series), following *Setup on the GPU computer* below. This machine's CPU needs about 42 minutes per epoch.
+**Current status (2026-12-21, branch `test/audit-gaps`, code as of `9d72e97`, pushed; about 20 commits ahead of `main`, not merged).** Everything needed for the thesis experiments is built and tested (365 tests pass): the full dataset is extracted (2,263 clips, 26 signers), the evaluation protocol is decided and implemented (signer-group cross-validation, 5 folds), training and evaluation write per-clip predictions, and a separate benchmark measures inference cost. **No real training run has happened yet**: training is meant for the Windows GPU computer (RTX 50-series), following *Setup on the GPU computer* below. This machine's CPU needs about 42 minutes per epoch.
 
-History: written against `89d26f2` (2026-10-17); updated 2026-12-09 (test audit, §7 retired), 2026-12-10 (`data.py`, training, evaluation), 2026-12-13 (dataset analysis), 2026-12-17 (full extraction), 2026-12-20 (cross-validation, dataset statistics), 2026-12-21 (`--device`, benchmark, full FP32, edge-set ablation, depth tuning).
+History: written against `89d26f2` (2026-10-17); updated 2026-12-09 (test audit, §7 retired), 2026-12-10 (`data.py`, training, evaluation), 2026-12-13 (dataset analysis), 2026-12-17 (full extraction), 2026-12-20 (cross-validation, dataset statistics), 2026-12-21 (`--device`, benchmark, full FP32, edge-set ablation, depth tuning, trust-channel ablation).
 
 ## Project in one paragraph
 
@@ -99,7 +99,7 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\`: `videos_datase
   - `fold` comes from `Config.fold`: `"0"`–`"4"` for the signer-group folds, or `"fixed"` for the pipeline's random split (see *Decision: signer-group cross-validation*).
   - Computational metrics: parameters by component, inference latency per clip at batch size 1, and peak GPU memory (None on CPU); the mean epoch time is carried over from training.
   - Command line: `python evaluate.py <best.pt> --split test`.
-- **`main.py`**: `python main.py --spatial gat --temporal bilstm --seed 1 --fold 0`. Options: `--fold` (0–4 or `fixed`, default `fixed`), `--folds-file`, `--device` (`auto`, `cpu`, `cuda`, `cuda:N`; an unknown or missing GPU fails at start-up), `--dataset-dir`, `--output-dir`, `--experiment`, `--edges` (edge-set ablation, see below), `--depth` and `--tuning` (see *Depth tuning*), `--wandb-mode`, `--no-test`. After training it evaluates the best checkpoint on the fold's test split (never for `--tuning` runs). The trust-channel ablation has no command-line option yet (see section 2).
+- **`main.py`**: `python main.py --spatial gat --temporal bilstm --seed 1 --fold 0`. Options: `--fold` (0–4 or `fixed`, default `fixed`), `--folds-file`, `--device` (`auto`, `cpu`, `cuda`, `cuda:N`; an unknown or missing GPU fails at start-up), `--dataset-dir`, `--output-dir`, `--experiment`, `--edges` (edge-set ablation, see below), `--depth` and `--tuning` (see *Depth tuning*), `--no-trust` (trust-channel ablation, see below), `--wandb-mode`, `--no-test`. After training it evaluates the best checkpoint on the fold's test split (never for `--tuning` runs).
 - **wandb:**
   - logged config: all `Config` fields, `t_max`, the cell class names, the git commit and dirty flag, parameter counts, the device and the torch version, the train and validation signers, the folds file's SHA-256, and the precision settings;
   - per epoch: `train/loss`, `train/acc`, `val/loss`, `val/acc`, `val/top5`, `lr` and epoch times;
@@ -221,9 +221,9 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
   - The forward pass takes `x: [N, T, V, C_in]` and `mask: [N, T]` (bool, True = real frame) and returns logits `[N, n_classes]`.
 - **Architecture settings** (in the top-level `config.py`): depth `n_blocks` 2, `L_spatial` 1, `L_temporal` 1 as defaults, replaced per arm by the depth tuning; identical for all arms: `C_in` 4, `V` 75, `hidden` 64, `n_heads` 4, 10 classes. So the model is spatial → temporal → spatial → temporal → pooling → linear head. **Modules never read `Config`**: only the entry points build objects from it.
 
-### Tests: `tests/`, 356 collected
+### Tests: `tests/`, 365 collected
 
-Run with `.venv/Scripts/python -m pytest -q` on this machine (about 1 minute). `uv run pytest -q` also works, but here it would first install the 2 GB CUDA torch from the lockfile; on the GPU computer use `uv run`. Files: `test_shapes`, `test_masking`, `test_pos_encoding`, `test_depth`, `test_bilstm`, `test_spatial`, `test_gat`, `test_trust_channel`, `test_data`, `test_train`, `test_evaluate`, `test_predictions`, `test_pipeline_notebook`, `test_folds`, `test_benchmark`, `test_dataset_stats`, `test_edge_ablation`, `test_tuning`. Some execute notebook cells, so the notebook's own code is what gets tested. New tests were mutation-checked: the code was broken on purpose to confirm each test can fail.
+Run with `.venv/Scripts/python -m pytest -q` on this machine (about 1 minute). `uv run pytest -q` also works, but here it would first install the 2 GB CUDA torch from the lockfile; on the GPU computer use `uv run`. Files: `test_shapes`, `test_masking`, `test_pos_encoding`, `test_depth`, `test_bilstm`, `test_spatial`, `test_gat`, `test_trust_channel`, `test_data`, `test_train`, `test_evaluate`, `test_predictions`, `test_pipeline_notebook`, `test_folds`, `test_benchmark`, `test_dataset_stats`, `test_edge_ablation`, `test_tuning`, `test_trust_ablation`. Some execute notebook cells, so the notebook's own code is what gets tested. New tests were mutation-checked: the code was broken on purpose to confirm each test can fail.
 
 ---
 
@@ -231,13 +231,13 @@ Run with `.venv/Scripts/python -m pytest -q` on this machine (about 1 minute). `
 
 Nothing in the main path: extraction, data loading, cross-validation, training, evaluation, per-clip predictions and the cost benchmark are implemented and tested.
 
-**Ablation wiring** (edge set done 2026-12-21; depth became tuning, done 2026-12-21; trust channel not built yet):
+**Ablation wiring** (all done 2026-12-21; depth became tuning):
 
 | Ablation | Exists | Missing |
 |---|---|---|
 | Depth arrangement | **Done, as tuning** (not an ablation): `main.py --depth`, `--tuning`, `tuning.py`; see *Depth tuning* | nothing |
 | Edge set | **Done.** `Config.edges_<group>` (four flags, all on by default), passed by `runtime.build_model` to `build_edges`; `main.py --edges`; see *Edge-set ablation* | nothing |
-| Trust channel | `Config.C_in`; the model accepts any channel count | a `SkeletonDataset` option to drop channel 3, wired to `C_in=3` (training refuses a `C_in` that disagrees with the data) |
+| Trust channel | **Done.** `Config.trust_channel`, `SkeletonDataset(trust_channel=False)`, `main.py --no-trust`; see *Trust-channel ablation* | nothing |
 
 Every ablation run needs its own `--experiment` name: the run folder does not encode these settings.
 
@@ -256,6 +256,22 @@ Every ablation run needs its own `--experiment` name: the run folder does not en
   }
   ```
 - Tests: `tests/test_edge_ablation.py`.
+
+### Trust-channel ablation (wired 2026-12-21)
+
+- **What it does:** `--no-trust` drops channel 3 (trust) from every clip, so the model sees x, y, z only, with `C_in` 3. Everything else stays the same, including padding and the zeros for undetected landmarks. The model can still notice that an undetected landmark is all zeros. It loses the explicit trust values: pose visibility, and the face and hand detection flags.
+- **Guards:**
+  - `--no-trust` under `main-grid` is refused (it needs its own `--experiment`).
+  - `--no-trust` with `--tuning` is refused (tuning chooses the main configuration, which keeps trust).
+  - Training refuses `trust_channel=False` with `C_in` 4; `main.py` sets both.
+- **Recorded:** `trust_channel` and `C_in` in the config (`summary.json`, checkpoint, predictions sidecar), and a wandb tag `trust-on` / `trust-off`.
+- **Evaluation:** `evaluate.py` rebuilds the data the way the checkpoint was trained. Checkpoints saved before the field existed load with trust on.
+- **Cost:** removing one input channel removes a few parameters in the first spatial layer (and the matching FLOPs). `benchmark.py` feeds each model its own channel count.
+- **Runs:** at the chosen depths, the same folds and seeds as the main grid, compared with the main grid's trust-on runs:
+  ```powershell
+  foreach ($f in 0..4) { foreach ($s in "gcn","gat") { foreach ($t in "transformer","bilstm") { uv run python main.py --spatial $s --temporal $t --seed 0 --fold $f --no-trust --experiment ablation-no-trust } } }
+  ```
+- Tests: `tests/test_trust_ablation.py`.
 
 ### Depth tuning (decided and wired 2026-12-21)
 
@@ -510,7 +526,7 @@ Decisions recorded there:
 
 ## 3. Next steps, in order
 
-Done: full extraction (2026-12-17), `data.py`, training and evaluation, per-clip predictions, signer-group cross-validation, dataset statistics, `--device`, the cost benchmark, full FP32, edge-set ablation wiring, depth-tuning wiring.
+Done: full extraction (2026-12-17), `data.py`, training and evaluation, per-clip predictions, signer-group cross-validation, dataset statistics, `--device`, the cost benchmark, full FP32, edge-set ablation wiring, depth-tuning wiring, trust-channel ablation wiring.
 
 1. **Set up the GPU computer** (steps 1–9 of *Setup on the GPU computer*), including copying the four files from `split_dataset`.
 2. **Pilot run:** `uv run python main.py --spatial gcn --temporal transformer --seed 0 --fold 0 --experiment pilot --depth N2-Ls1-Lt1`. It checks that CUDA works with deterministic mode and measures how long one run takes, which decides the depth candidates and how many seeds are affordable (20 main-grid runs per seed, plus the tuning runs).
@@ -518,7 +534,7 @@ Done: full extraction (2026-12-17), `data.py`, training and evaluation, per-clip
 4. **Fix the depth candidates** in *Depth tuning* (the rule is already fixed), then run the tuning and `tuning.py`, and commit `tuning/`.
 5. **Cost benchmark** (step 12), at the chosen depths, with nothing else running, then commit `benchmarks/`.
 6. **Main grid:** {GCN, GAT} × {Transformer, BiLSTM} × 5 folds × S seeds, with `--experiment main-grid`. Two GPUs can share it (`--device cuda:0` / `cuda:1`).
-7. **Ablations** (analysis only; they do not change the main configuration): the edge set is wired (`--edges`, at the chosen depths); the trust channel still needs wiring (section 2). Each runs under its own `--experiment`.
+7. **Ablations** (analysis only; they do not change the main configuration): the edge set (`--edges`) and the trust channel (`--no-trust`), both at the chosen depths. Each runs under its own `--experiment`.
 8. **Analysis:** accuracy as mean ± std over folds and seeds; paired tests from the per-clip predictions pooled over the 5 folds' test sets (McNemar between configurations on the same clips, Wilcoxon over per-signer accuracies); cost table and Pareto plots from `benchmarks/summary.csv`.
 9. **Housekeeping:** update the README; merge `test/audit-gaps` into `main` (e.g. through a pull request).
 

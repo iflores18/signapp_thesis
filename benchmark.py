@@ -91,7 +91,7 @@ ARMS = tuple(f"{s}-{t}" for s in SPATIAL_CELLS for t in TEMPORAL_CELLS)
 LENGTHS = (24, 40, 60, 79, 100, 125, 143, 175, 200, 235, 271)
 REPORT_LENGTHS = {"median": 79, "p95": 143, "max": 271}
 N_CLASSES = 10
-V, C_IN = 75, 4
+V = 75
 DEFAULT_COUNTS = {"cuda": (20, 100, 5), "cpu": (5, 30, 5)}   # warmup, passes, repeats
 KEY = ("spatial", "temporal", "device_kind", "device_name", "threads", "T")
 
@@ -173,7 +173,7 @@ def count_flops(model: torch.nn.Module, T: int, custom=None) -> dict:
 
     custom = CUSTOM_FLOPS if custom is None else custom
     cpu_model = copy.deepcopy(model).to("cpu").float().eval()
-    x, mask = torch.randn(1, T, V, C_IN), torch.ones(1, T, dtype=torch.bool)
+    x, mask = torch.randn(1, T, V, model.C_in), torch.ones(1, T, dtype=torch.bool)
     fast = torch.backends.mha.get_fastpath_enabled()
     torch.backends.mha.set_fastpath_enabled(False)
     try:
@@ -219,7 +219,7 @@ def measure_latency(model, T: int, device: torch.device, warmup: int, passes: in
     """Batch-1 latency at length T: median of `passes` timed passes per repeat,
     then median and std over the repeats. Peak GPU memory of one forward pass,
     max over repeats."""
-    x = torch.randn(1, T, V, C_IN, device=device)
+    x = torch.randn(1, T, V, model.C_in, device=device)
     mask = torch.ones(1, T, dtype=torch.bool, device=device)
     cuda = device.type == "cuda"
     medians, peaks = [], []

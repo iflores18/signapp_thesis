@@ -81,8 +81,8 @@ def build_run(config: Config) -> SimpleNamespace:
     device = resolve_device(config.device)
     dataset_dir = resolve_path(config.dataset_dir)
     folds_file = resolve_path(config.folds_file)
-    train_set = SkeletonDataset(dataset_dir, "train", config.fold, folds_file)
-    val_set = SkeletonDataset(dataset_dir, "val", config.fold, folds_file)
+    train_set = SkeletonDataset(dataset_dir, "train", config.fold, folds_file, config.trust_channel)
+    val_set = SkeletonDataset(dataset_dir, "val", config.fold, folds_file, config.trust_channel)
     if set(train_set.signers) & set(val_set.signers) and config.fold != "fixed":
         raise ValueError(f"fold {config.fold}: a signer is in both train and val")
 
@@ -93,6 +93,7 @@ def build_run(config: Config) -> SimpleNamespace:
         raise ValueError(
             f"config expects C_in={config.C_in}, V={config.V}; the data has "
             f"C={train_set.n_channels}, V={N_NODES}"
+            + ("" if config.trust_channel else " (trust_channel=False drops the trust channel: set C_in one lower)")
         )
     if config.optimizer != "adam" or config.scheduler != "cosine" or config.loss != "cross_entropy":
         raise ValueError("only optimizer='adam', scheduler='cosine', loss='cross_entropy' are implemented")
@@ -162,7 +163,8 @@ class WandbLogger:
             group=f"{c.experiment}/{c.spatial}-{c.temporal}", job_type=c.experiment,
             name=c.run_name if c.fold == "fixed" else f"f{c.fold}-{c.run_name}",
             tags=[c.experiment, c.spatial, c.temporal, f"fold-{c.fold}", f"edges-{c.edge_set}",
-                  f"depth-{c.depth_label}", *(["tuning"] if c.tuning else [])],
+                  f"depth-{c.depth_label}", f"trust-{'on' if c.trust_channel else 'off'}",
+                  *(["tuning"] if c.tuning else [])],
             config=run_config,
         )
 

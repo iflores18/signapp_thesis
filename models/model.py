@@ -43,6 +43,7 @@ class STModel(nn.Module):
         super().__init__()
         if spatial_dropout is None:
             spatial_dropout = dropout
+        self.C_in = C_in          # input channels per node (3 without trust)
         self.n_blocks = n_blocks
         self.L_spatial = L_spatial
         self.L_temporal = L_temporal

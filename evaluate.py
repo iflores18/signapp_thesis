@@ -297,7 +297,8 @@ def evaluate_checkpoint(checkpoint_path, split: str = "test", dataset_dir=None,
             "evaluating it on the test split would let the test signers influence the choice")
     dataset = SkeletonDataset(resolve_path(dataset_dir or config["dataset_dir"]), split,
                               config.get("fold", Config.fold),
-                              resolve_path(config.get("folds_file", Config.folds_file)))
+                              resolve_path(config.get("folds_file", Config.folds_file)),
+                              trust_channel=config.get("trust_channel", Config.trust_channel))
     if dataset.label_names != checkpoint["label_names"]:
         raise ValueError("the dataset's classes differ from the ones the checkpoint was trained on")
 

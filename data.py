@@ -40,6 +40,12 @@ signer/label/clip, as section 3 builds them from the keypoints folder, so the
 signer is the first component and the label folder the second-to-last. The
 Dataset checks that label folder against `y` for every clip.
 
+Trust channel
+-------------
+`trust_channel=False` drops channel 3 (layout.TRUST_CHANNEL) from every clip,
+for the trust-channel ablation: clips are then [T_i, V, 3] and `n_channels` is
+3. Everything else, padding and undetected-landmark zeros included, is unchanged.
+
 Batch size is not an argument of anything here: it is a runtime choice that
 belongs to the DataLoader.
 """
@@ -53,7 +59,7 @@ import torch
 from torch.utils.data import Dataset
 
 from folds import load_folds
-from layout import to_nodes
+from layout import TRUST_CHANNEL, to_nodes
 from models.graph import N_NODES
 
 SPLITS = ("train", "val", "test")
@@ -63,7 +69,7 @@ class SkeletonDataset(Dataset):
     """Yields (clip, label) with clip a float32 tensor of shape [T_i, V, C].
 
     T_i is the clip's real length; V = 75 nodes; C is derived from
-    `feature_dim` in `split_config.json`.
+    `feature_dim` in `split_config.json`, minus one if `trust_channel` is False.
 
     Attributes, one entry per clip, in index order:
         clips    clip path stored by section 6, e.g. "P_09/a_veces/a_veces09_10"
@@ -75,7 +81,8 @@ class SkeletonDataset(Dataset):
     In a cross-validation fold, clips are in sorted clip-id order.
     """
 
-    def __init__(self, dataset_dir, split: str, fold: str = "fixed", folds_file=None):
+    def __init__(self, dataset_dir, split: str, fold: str = "fixed", folds_file=None,
+                 trust_channel: bool = True):
         if split not in SPLITS:
             raise ValueError(f"split must be one of {SPLITS}, got {split!r}")
         dataset_dir = Path(dataset_dir)
@@ -108,7 +115,14 @@ class SkeletonDataset(Dataset):
         feature_dim = int(config["feature_dim"])
         if feature_dim % N_NODES:
             raise ValueError(f"feature_dim {feature_dim} is not a multiple of {N_NODES} nodes")
-        self.n_channels = feature_dim // N_NODES
+        stored_channels = feature_dim // N_NODES
+        if not trust_channel and stored_channels <= TRUST_CHANNEL:
+            raise ValueError(f"trust_channel=False, but the data has only {stored_channels} "
+                             "channels per node (no trust channel to drop)")
+        self.trust_channel = bool(trust_channel)
+        self._keep_channels = [c for c in range(stored_channels)
+                               if trust_channel or c != TRUST_CHANNEL]
+        self.n_channels = len(self._keep_channels)
 
         parts = []
         for source in sources:
@@ -186,6 +200,8 @@ class SkeletonDataset(Dataset):
     def __getitem__(self, index: int) -> Tuple[torch.Tensor, int]:
         length = int(self.lengths[index])
         clip = to_nodes(self._X[index, :length])          # [T_i, V, C], storage padding trimmed
+        if not self.trust_channel:
+            clip = clip[..., self._keep_channels]          # trust-channel ablation
         return torch.from_numpy(np.ascontiguousarray(clip)), int(self.labels[index])
 
 

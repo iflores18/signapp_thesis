@@ -60,6 +60,11 @@ class Config:
     # x, y, z plus a trust channel in [0, 1] (section 2a of the pipeline):
     # per-landmark visibility for pose, a block-detected flag for face and hands.
     C_in: int = 4
+    # Trust-channel ablation (main.py --no-trust): False drops channel 3, so
+    # the model sees x, y, z only and C_in must be 3 (training checks it).
+    # Undetected landmarks stay at 0 either way; only the explicit signal of how
+    # far to believe each coordinate goes.
+    trust_channel: bool = True
     V: int = 75              # joints in the skeleton graph
     hidden: int = 64         # channel width after the first spatial block
     n_heads: int = 4

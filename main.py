@@ -15,6 +15,12 @@ because the run directory does not encode the edge set:
     python main.py --spatial gcn --temporal transformer --fold 0 \
         --edges bone --experiment ablation-edges-bone
 
+Trust-channel ablation: --no-trust drops the trust channel (x, y, z only;
+C_in 3). Like --edges, it needs its own --experiment:
+
+    python main.py --spatial gcn --temporal transformer --fold 0 \
+        --no-trust --experiment ablation-no-trust
+
 Depth: --depth "chosen" (the default) uses the depth that depth tuning chose for
 this arm (tuning/chosen_depths.json). An explicit depth such as N3-Ls1-Lt1
 (n_blocks, L_spatial, L_temporal) is for pilots and tuning runs; the main grid
@@ -71,6 +77,8 @@ def main(argv=None):
     parser.add_argument("--edges", default="all",
                         help="semantic edge groups on top of the bone edges: 'all' (default), "
                              f"'bone', or a comma-separated subset of {', '.join(EDGE_GROUPS)}")
+    parser.add_argument("--no-trust", action="store_true",
+                        help="trust-channel ablation: drop channel 3 and train on x, y, z only")
     parser.add_argument("--depth", default="chosen",
                         help="'chosen' (default: the depth tuning chose for this arm, "
                              f"{CHOSEN_DEPTHS}) or an explicit N<blocks>-Ls<L_spatial>-Lt<L_temporal> "
@@ -95,6 +103,12 @@ def main(argv=None):
                      f"(not '{Config.experiment}'), or its runs would share the main grid's "
                      "run directories")
 
+    if args.no_trust and args.experiment == Config.experiment:
+        parser.error(f"--no-trust is an ablation: give it its own --experiment (not "
+                     f"'{Config.experiment}'), or its runs would share the main grid's run directories")
+    if args.no_trust and args.tuning:
+        parser.error("--tuning chooses the main configuration's depth, which keeps the trust channel")
+    trust = {} if not args.no_trust else {"trust_channel": False, "C_in": Config.C_in - 1}
     arm = f"{args.spatial}-{args.temporal}"
     chosen_path = resolve_path(CHOSEN_DEPTHS)
     if args.tuning:
@@ -123,9 +137,9 @@ def main(argv=None):
                     fold=args.fold, folds_file=args.folds_file,
                     dataset_dir=args.dataset_dir, output_dir=args.output_dir,
                     experiment=args.experiment, wandb_mode=args.wandb_mode,
-                    device=args.device, tuning=args.tuning, **depth, **edges)
+                    device=args.device, tuning=args.tuning, **depth, **edges, **trust)
     result = train(config)
-    print(f"{config.run_name} (fold {config.fold}, edges {config.edge_set}): best val acc {result['best_val_acc']:.3f} at epoch "
+    print(f"{config.run_name} (fold {config.fold}, edges {config.edge_set}, trust {'on' if config.trust_channel else 'off'}): best val acc {result['best_val_acc']:.3f} at epoch "
           f"{result['best_epoch']}; ran {result['epochs_run']} epochs"
           f"{' (early stop)' if result['stopped_early'] else ''}; "
           f"checkpoint {result['checkpoint']}")
