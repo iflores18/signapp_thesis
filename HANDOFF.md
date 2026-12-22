@@ -99,7 +99,7 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\`: `videos_datase
   - `fold` comes from `Config.fold`: `"0"`–`"4"` for the signer-group folds, or `"fixed"` for the pipeline's random split (see *Decision: signer-group cross-validation*).
   - Computational metrics: parameters by component, inference latency per clip at batch size 1, and peak GPU memory (None on CPU); the mean epoch time is carried over from training.
   - Command line: `python evaluate.py <best.pt> --split test`.
-- **`main.py`**: `python main.py --spatial gat --temporal bilstm --seed 1 --fold 0`. Options: `--fold` (0–4 or `fixed`, default `fixed`), `--folds-file`, `--device` (`auto`, `cpu`, `cuda`, `cuda:N`; an unknown or missing GPU fails at start-up), `--dataset-dir`, `--output-dir`, `--experiment`, `--wandb-mode`, `--no-test`. After training it evaluates the best checkpoint on the fold's test split. There are no command-line options for the ablation settings yet (see section 2).
+- **`main.py`**: `python main.py --spatial gat --temporal bilstm --seed 1 --fold 0`. Options: `--fold` (0–4 or `fixed`, default `fixed`), `--folds-file`, `--device` (`auto`, `cpu`, `cuda`, `cuda:N`; an unknown or missing GPU fails at start-up), `--dataset-dir`, `--output-dir`, `--experiment`, `--edges` (edge-set ablation, see below), `--wandb-mode`, `--no-test`. After training it evaluates the best checkpoint on the fold's test split. The depth and trust-channel ablations have no command-line options yet (see section 2).
 - **wandb:**
   - logged config: all `Config` fields, `t_max`, the cell class names, the git commit and dirty flag, parameter counts, the device and the torch version, the train and validation signers, the folds file's SHA-256, and the precision settings;
   - per epoch: `train/loss`, `train/acc`, `val/loss`, `val/acc`, `val/top5`, `lr` and epoch times;
@@ -230,15 +230,31 @@ Run with `.venv/Scripts/python -m pytest -q` on this machine (about 1 minute). `
 
 Nothing in the main path: extraction, data loading, cross-validation, training, evaluation, per-clip predictions and the cost benchmark are implemented and tested.
 
-**The three ablations are only partly wired** (checked 2026-12-21; nothing built yet):
+**Ablation wiring** (edge set done 2026-12-21; the other two not built yet):
 
 | Ablation | Exists | Missing |
 |---|---|---|
 | Depth arrangement | `n_blocks`, `L_spatial`, `L_temporal` in `Config`, wired into the model, tested in `test_depth.py` | command-line options in `main.py` (today: edit `config.py`) |
-| Edge set | the four switches in `models/graph.py::build_edges` | `Config` fields, passing them through `runtime.build_model` (which always uses the default graph), options |
+| Edge set | **Done.** `Config.edges_<group>` (four flags, all on by default), passed by `runtime.build_model` to `build_edges`; `main.py --edges`; see *Edge-set ablation* | nothing |
 | Trust channel | `Config.C_in`; the model accepts any channel count | a `SkeletonDataset` option to drop channel 3, wired to `C_in=3` (training refuses a `C_in` that disagrees with the data) |
 
 Every ablation run needs its own `--experiment` name: the run folder does not encode these settings.
+
+### Edge-set ablation (wired 2026-12-21)
+
+- **Command line:** `--edges all` (default, the main grid), `--edges bone` (bone edges only), or the groups to keep, separated by commas: `intra_hand_fingertips`, `inter_hand`, `hand_to_face`, `wrist_to_shoulder` (e.g. `--edges inter_hand,hand_to_face`).
+- **Guard:** a non-default `--edges` under the default experiment name (`main-grid`) is refused, so ablation runs cannot overwrite main-grid runs.
+- **Recorded:** the four `edges_*` flags (in the config, hence `summary.json`, the checkpoint and the predictions sidecar), plus `edge_set` (`all`, `bone`, or e.g. `bone+inter_hand`) and `n_edges` in the run config, and a wandb tag `edges-<set>`.
+- **Checkpoints:** the adjacency is rebuilt from the config fields; checkpoints saved before the fields existed load with every group on, as they were trained.
+- **What does not change:** parameter counts (no parameter depends on the edges) and FLOPs (the spatial cells use a dense 75 × 75 adjacency), so `benchmark.py` needs no re-run for it.
+- **Suggested design:** bone only, plus each group removed in turn (all minus one), compared with the main grid's all-on runs: 5 new edge sets. Per edge set: 4 arms × 5 folds × S seeds, or fewer arms to save time (state it in the thesis).
+  ```powershell
+  foreach ($e in "bone", "inter_hand,hand_to_face,wrist_to_shoulder", "intra_hand_fingertips,hand_to_face,wrist_to_shoulder", "intra_hand_fingertips,inter_hand,wrist_to_shoulder", "intra_hand_fingertips,inter_hand,hand_to_face") {
+    $name = "ablation-edges-" + ($e -replace ",", "+")
+    foreach ($f in 0..4) { uv run python main.py --spatial gat --temporal transformer --seed 0 --fold $f --edges $e --experiment $name }
+  }
+  ```
+- Tests: `tests/test_edge_ablation.py`.
 
 Still open, and not to be picked by an agent: horizontal-flip augmentation (needs a left/right landmark swap in `data.py`), WLASL pretraining, focal loss, length-bucketed batching, statistical tests.
 
@@ -404,7 +420,7 @@ Pose 99.7%, face 99.3%, both hands 69.8%, neither hand 12.0%.
 - **The pose-wrist anchor is well supported:** usable about 11 points more often than the hand, almost never worse, and it fills in for about half the frames where the hand is lost. The P_09 pilot (the numbers the code first quoted) showed only 3–8 points; P_09 is among the signers with the poorest hand visibility.
 - **Poor elbow visibility is rare** and concentrated in a few signers (P_23, P_31, P_18, P_09, P_22, P_11) and some 850×480 / 720×480 recordings.
 - **Fingertip edges carry nothing while a hand is undetected:** about 21% of frames per hand; the matched fingertip pairs between hands need both hands, missing in 30.2%. A missing hand is not always a failure: in one-handed signs the other hand may be lowered out of frame.
-- **The groups were chosen in advance, not learned from data.** The edge-set ablation (not wired yet) is what tests them.
+- **The groups were chosen in advance, not learned from data.** The edge-set ablation (`main.py --edges`, see section 2) is what tests them.
 
 ## Inference cost: `benchmark.py` (built 2026-12-21)
 
@@ -471,7 +487,7 @@ Done: full extraction (2026-12-17), `data.py`, training and evaluation, per-clip
 3. **Sanity checks:** the first loss should be about ln(10) ≈ 2.30 (confirmed on CPU: 2.299), and each of the four configurations should be able to overfit one batch to about 100% accuracy.
 4. **Cost benchmark** (step 12), with nothing else running, then commit `benchmarks/`.
 5. **Main grid:** {GCN, GAT} × {Transformer, BiLSTM} × 5 folds × S seeds, with `--experiment main-grid`. Two GPUs can share it (`--device cuda:0` / `cuda:1`).
-6. **Ablations:** first finish their wiring (section 2), then run edge set, depth arrangement and trust channel, each under its own `--experiment`.
+6. **Ablations:** the edge set is wired (`--edges`); depth arrangement and trust channel still need wiring (section 2). Each runs under its own `--experiment`.
 7. **Analysis:** accuracy as mean ± std over folds and seeds; paired tests from the per-clip predictions pooled over the 5 folds' test sets (McNemar between configurations on the same clips, Wilcoxon over per-signer accuracies); cost table and Pareto plots from `benchmarks/summary.csv`.
 8. **Housekeeping:** update the README; merge `test/audit-gaps` into `main` (e.g. through a pull request).
 

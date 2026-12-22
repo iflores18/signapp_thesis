@@ -38,7 +38,7 @@ from config import Config
 from data import SkeletonDataset, collate_fn
 from folds import file_sha256
 from evaluate import evaluate
-from models.graph import N_NODES
+from models.graph import N_NODES, build_edges
 from runtime import (
     SPATIAL,
     TEMPORAL,
@@ -144,7 +144,8 @@ class WandbLogger:
     "{experiment}/{spatial}-{temporal}", so the seeds of one configuration
     aggregate in the UI and the four groups sit side by side. job_type is the
     experiment, and the tags carry the experiment and both cell names for
-    filtering. The run name is "{spatial}-{temporal}-s{seed}", prefixed with
+    filtering, plus "edges-{edge set}" ("edges-all" for the main grid). The
+    run name is "{spatial}-{temporal}-s{seed}", prefixed with
     "f{fold}-" for a cross-validation fold, and the fold is a tag too, so one
     group holds every fold and seed of a configuration.
     """
@@ -160,7 +161,8 @@ class WandbLogger:
             project=c.wandb_project, mode=c.wandb_mode, dir=str(self.run_dir),
             group=f"{c.experiment}/{c.spatial}-{c.temporal}", job_type=c.experiment,
             name=c.run_name if c.fold == "fixed" else f"f{c.fold}-{c.run_name}",
-            tags=[c.experiment, c.spatial, c.temporal, f"fold-{c.fold}"], config=run_config,
+            tags=[c.experiment, c.spatial, c.temporal, f"fold-{c.fold}", f"edges-{c.edge_set}"],
+            config=run_config,
         )
 
     def log(self, metrics: dict, step: int) -> None:
@@ -192,6 +194,8 @@ def train(config: Config, logger=None) -> dict:
     run_config = {
         **config.to_dict(),
         "t_max": config.t_max,
+        "edge_set": config.edge_set,
+        "n_edges": len(build_edges(**config.edge_flags)),
         "spatial_cell": SPATIAL[config.spatial].__name__,
         "temporal_cell": TEMPORAL[config.temporal].__name__,
         **provenance,

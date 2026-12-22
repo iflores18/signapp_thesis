@@ -14,7 +14,7 @@ import numpy as np
 import torch
 
 from config import Config
-from models.graph import build_adjacency
+from models.graph import build_adjacency, build_edges
 from models.model import STModel
 from models.spatial import GAT, GCN
 from models.temporal import BiLSTMTemporalCell, TransformerTemporalCell
@@ -103,8 +103,11 @@ def use_strict_fp32() -> dict:
 
 def build_model(config: Config, n_classes: int) -> STModel:
     """The STModel for `config`'s two arms. Every other argument is shared by
-    all four configurations. The graph is the default from models/graph.py:
-    bone edges plus all four semantic shortcut groups."""
+    all four configurations. The graph is bone edges plus the semantic shortcut
+    groups `config` enables (all four by default; the edge-set ablation turns
+    some off). The adjacency is not stored in checkpoints: it is rebuilt from
+    these config fields, so a checkpoint saved before they existed loads with
+    all four groups on, which is what it was trained with."""
     return STModel(
         spatial_cls=SPATIAL[config.spatial],
         temporal_cls=TEMPORAL[config.temporal],
@@ -112,7 +115,7 @@ def build_model(config: Config, n_classes: int) -> STModel:
         C_in=config.C_in,
         hidden=config.hidden,
         n_classes=n_classes,
-        A=build_adjacency(),
+        A=build_adjacency(build_edges(**config.edge_flags)),
         L_spatial=config.L_spatial,
         L_temporal=config.L_temporal,
         n_heads=config.n_heads,

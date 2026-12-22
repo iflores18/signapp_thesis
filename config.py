@@ -18,6 +18,8 @@ checks what actually reaches the optimiser, scheduler, loss and loader.
 from dataclasses import asdict, dataclass
 
 SPATIAL_CELLS = ("gcn", "gat")
+# The four semantic shortcut groups of models/graph.py, in build_edges order.
+EDGE_GROUPS = ("intra_hand_fingertips", "inter_hand", "hand_to_face", "wrist_to_shoulder")
 TEMPORAL_CELLS = ("transformer", "bilstm")
 
 
@@ -75,6 +77,16 @@ class Config:
 
     n_classes: int = 10
 
+    # --- graph: which semantic shortcut groups join the bone edges -------------
+    # All on for the main grid (118 edges). The edge-set ablation turns groups
+    # off (models/graph.py::build_edges; HANDOFF.md, "The graph's shortcut
+    # edges"). Bone edges are always present. Not part of the run directory:
+    # every non-default edge set must run under its own `experiment` name.
+    edges_intra_hand_fingertips: bool = True
+    edges_inter_hand: bool = True
+    edges_hand_to_face: bool = True
+    edges_wrist_to_shoulder: bool = True
+
     # --- reproducibility -------------------------------------------------------
     seed: int = 0
     deterministic: bool = True      # torch.use_deterministic_algorithms(True)
@@ -112,6 +124,20 @@ class Config:
     def t_max(self) -> int:
         """The cosine schedule's T_max actually used."""
         return self.epochs if self.cosine_t_max is None else self.cosine_t_max
+
+    @property
+    def edge_flags(self) -> dict:
+        """Keyword arguments for models.graph.build_edges."""
+        return {group: getattr(self, f"edges_{group}") for group in EDGE_GROUPS}
+
+    @property
+    def edge_set(self) -> str:
+        """Short name of the edge set: "all", "bone", or the groups that are on,
+        joined by "+" (e.g. "bone+inter_hand+hand_to_face")."""
+        on = [group for group, enabled in self.edge_flags.items() if enabled]
+        if len(on) == len(EDGE_GROUPS):
+            return "all"
+        return "+".join(["bone", *on])
 
     @property
     def run_name(self) -> str:
