@@ -1,6 +1,8 @@
 # signapp — status report and handoff
 
-Written against commit `89d26f2` (2026-10-17); updated 2026-12-09 after the test-suite audit and the decision to retire §7 standardisation (see **Decision: §7 standardisation is retired**, below). Updated again 2026-12-10 when `data.py`, then `train.py` / `evaluate.py` were built. Suite: 243 passed (`uv run pytest -q`, ~30 s); dependencies are pinned and locked (mediapipe 0.10.21, wandb 0.20.1; see *Dependencies* below).
+**Current status (2026-12-21, branch `test/audit-gaps`, code as of `9d72e97`, pushed; about 20 commits ahead of `main`, not merged).** Everything needed for the thesis experiments is built and tested (285 tests pass): the full dataset is extracted (2,263 clips, 26 signers), the evaluation protocol is decided and implemented (signer-group cross-validation, 5 folds), training and evaluation write per-clip predictions, and a separate benchmark measures inference cost. **No real training run has happened yet**: training is meant for the Windows GPU computer (RTX 50-series), following *Setup on the GPU computer* below. This machine's CPU needs about 42 minutes per epoch.
+
+History: written against `89d26f2` (2026-10-17); updated 2026-12-09 (test audit, §7 retired), 2026-12-10 (`data.py`, training, evaluation), 2026-12-13 (dataset analysis), 2026-12-17 (full extraction), 2026-12-20 (cross-validation, dataset statistics), 2026-12-21 (`--device`, benchmark, full FP32).
 
 ## Project in one paragraph
 
@@ -15,14 +17,15 @@ Isolated sign language recognition (ISLR) for Panamanian Sign Language (LSP), fo
 
 | Item | Value |
 |---|---|
-| Signers | 1 (`P_09`) extracted so far. **The full dataset has 26 signers**, about 100 clips each apart from two |
-| Clips | 100 for `P_09`, in 10 classes, 10 clips per class |
-| Frames | 10,459 for `P_09`; longest clip 172 frames |
-| Split | stratified by label, train/val/test = 70/15/15, seed 42 |
-| Signer-independent split | no: only `P_09` is extracted. The evaluation protocol is undecided, likely leave-one-signer-out over the 26 signers |
+| Signers | 26 (P_01–P_34; the 8 missing numbers are participants who never recorded) |
+| Clips | 2,263 in 10 classes (208–244 per class); 9–115 per signer, median 100 |
+| Clip length | 24–271 frames, median 79 (2.6 s), 95th percentile 143 |
+| Feature layout | 75 nodes × 4 channels (x, y, z, trust) = 300 values per frame |
+| Evaluation protocol | signer-group cross-validation, 5 folds (see *Decision: signer-group cross-validation*) |
+| Pipeline split | the notebook's §3 also writes a random clip-level split (70/15/15, stratified by label, seed 42; train 1,584 / val 340 / test 339). It is signer-dependent and only used as `--fold fixed` for pilots |
 | Classes | a_veces, buenos_dias, como_se_dice, cual_es_tu_nombre, cuidado, de_nada, encantado_de_conocerte, poco_a_poco, por_favor, repetir |
 
-Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frames`, `keypoints`, `sequences`, `sequences_normalized`, `split_dataset`). The paths are hard-coded in notebook cell 0. A `wlasl/` folder also sits there, but no code uses it; ask the user before using it.
+Data lives **outside the repo**, under `C:\Users\isabe\signapp\`: `videos_dataset` (the raw videos), `frames`, `keypoints`, `sequences`, `sequences_normalized`, `split_dataset` (what training reads: `train.npz`, `val.npz`, `test.npz`, `split_config.json`, plus `splits.csv`), `analysis_cache` (the video probe from `dataset_analysis.ipynb`) and the old `P_09` folder. The paths are hard-coded in notebook cell 0. A `wlasl/` folder also sits there, but no code uses it; ask the user before using it. The leftover §7 files (`*_standardized.npz`, `feature_stats.npz`) were deleted on 2026-12-19.
 
 ---
 
@@ -33,9 +36,9 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
 | § | What it does | Output |
 |---|---|---|
 | 0 | Path constants | |
-| 1 | Video → JPEG frames (scaled to 0.75, quality 80) | `frames/` |
+| 1 | Video → JPEG frames (scaled to 0.75, quality 80). Applies rotation metadata (`CAP_PROP_ORIENTATION_AUTO`). Writes through `cv2.imencode` + Python file I/O, because `cv2.imwrite` fails silently on non-ASCII paths on Windows (it lost `P_32/buenos_dias/Buenos días.mov` once). Writes `_frames_done.json` per clip; skips a clip only if the marker matches the video and the frames are on disk | `frames/` |
 | 2a | Landmark definitions and `extract_keypoints`: pose landmarks 11–22 (12), 21 hand-picked face-mesh points, 2 × 21 hand landmarks. **Each landmark has 4 channels: x, y, z, trust.** Trust is the per-landmark visibility for pose; for face and hands it is a 1/0 flag for whether the block was detected. `FEATURE_DIM` = 75 × 4 = **300** | |
-| 2b | MediaPipe Holistic (`static_image_mode=True`) on every frame | `keypoints/**/*.npy`, one file per frame |
+| 2b | MediaPipe Holistic (`static_image_mode=True`) on every frame. Reads with `np.fromfile` + `cv2.imdecode` (non-ASCII-safe). Writes `_keypoints_done.json` per clip; skips a clip only if the marker matches and every `.npy` is there | `keypoints/**/*.npy`, one file per frame |
 | 3 | Stratified clip-level split | `split_dataset/splits.csv`, `split_config.json` |
 | 4 | Stacks each clip's frame files into one `(T, FEATURE_DIM)` array per clip | `sequences/` |
 | 5 | Centres on the mid-shoulder point and divides by shoulder width. Applies to channels 0–2 only; trust is left untouched and undetected landmarks stay at 0 | `sequences_normalized/` |
@@ -44,19 +47,19 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
 | 8 | `to_nodes`: flat vector → `(…, 75, 4)`, imported from `layout.py` (shared with `data.py`); asserts §2a's layout equals `layout.py`'s. Reads `{split}.npz` from §6 | |
 | 9 | Report on the graph the model uses, imported from `models/graph.py`: edges per group, then degree, connectivity and fingertip-to-fingertip hops for bone-only (82 edges) and the default (118 edges). Saves nothing; the model builds its adjacency at runtime from `models/graph.py`. Until 2026-12-09 this cell kept its own bone-only copy of the graph; it was never loaded by the model | |
 
-**Run order:** 0 → (1 → 2a → 2b, only when re-extracting) → 3 → 4 → 5 → 6 → 8 → 9. Section numbers are kept as they were, so 7 is a deliberate gap. Verified on 2026-12-09 by running §2a–§9 and the appendix on a 30-clip subset: everything runs, and the appendix prints that it was skipped.
+**Run order:** 0 → 1 → 2a → 2b → 3 → 4 → 5 → 6 → 8 → 9 (7 is a deliberate gap). §1 and §2b are resumable and skip finished clips. §4 has no skip check and rewrites all sequences (about 75 minutes for 2,263 clips). Last full run: 2026-12-17, verified afterwards: 2,263 unique clips, `feature_dim` 300, `max_len` 271, trust in [0, 1], padding exactly 0, and `SkeletonDataset` loads every split. Tests in `tests/test_pipeline_notebook.py` run §1 and §2b on fake videos (rotation, resume, half-finished clips, non-ASCII names).
 
 ### Data loading: `layout.py`, `data.py`
 
 - **`layout.py`**: the single definition of the flat-vector layout. It holds `N_CHANNELS` = 4, `FEATURE_DIM` = 300, the four block column slices, and `to_nodes` (one reshape of the last axis). Node counts come from `models/graph.py`. The notebook's §8 imports `to_nodes` from here.
 - **`data.py`**:
-  - `SkeletonDataset(dataset_dir, split)` reads `{split}.npz` and `split_config.json` from `dataset_dir`.
+  - `SkeletonDataset(dataset_dir, split, fold="fixed", folds_file=None)`. With `fold="fixed"` it reads `{split}.npz`; with a numbered fold it pools all three files and keeps the signers `folds.json` assigns to that role (see *Decision: signer-group cross-validation*). It always reads `split_config.json`.
   - `ds[i]` returns `(clip, label)`: `clip` is a float32 tensor `[T_i, 75, C]`, already trimmed to its real length; `label` is an int. C comes from `feature_dim`.
   - It also exposes `clips`, `signers` (first component of the clip path, e.g. `P_09`), `lengths`, `labels`, `label_names` and `path`.
   - Clip ids come from the `clips` array that §6 stores in each `{split}.npz`, row for row; signer ids are the first component of each path. The Dataset checks every path's label folder against `y`, and rejects an `.npz` without `clips` with "re-run section 6".
   - It also raises on: a clip of length 0, a `feature_dim` that isn't a multiple of 75, an `X` width that disagrees with `feature_dim`, labels out of range, and an unknown split name.
 - **`collate_fn(batch)`** returns `x [N, T, V, C]`, zero-padded to the longest clip **in that batch**; `mask [N, T]` bool, built from the lengths and never inferred from values; and `label [N]` long. It raises on an empty clip or mismatched shapes. Nothing here takes `batch_size`.
-- **Checked on real data** (2026-12-10): a 30-clip subset rebuilt in the 300-value layout, run through the notebook's §3–§9, then Dataset → DataLoader (batch size 8) → `STModel`. Batches padded to their own longest clip (172, 115, 112), every padded value was 0, trust stayed in [0, 1], and all four configurations ran forward with finite output.
+- **Checked on real data** (2026-12-10, then on the full dataset 2026-12-17 and for every fold 2026-12-20): first a 30-clip subset rebuilt in the 300-value layout, run through the notebook's §3–§9, then Dataset → DataLoader (batch size 8) → `STModel`. Batches padded to their own longest clip (172, 115, 112), every padded value was 0, trust stayed in [0, 1], and all four configurations ran forward with finite output.
 - **Not implemented, possible later optimisation: length-bucketed batching.** On the real training lengths, global padding to `MAX_LEN` wastes 39.0% of positions. Per-batch padding in random order still wastes 25.3% (batch size 8), 28.5% (16) or 31.1% (32). Bucketing would cut that further, but it interacts with shuffling.
 
 ### Training and evaluation: `config.py`, `runtime.py`, `train.py`, `evaluate.py`, `main.py`
@@ -96,17 +99,18 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
   - `fold` comes from `Config.fold`: `"0"`–`"4"` for the signer-group folds, or `"fixed"` for the pipeline's random split (see *Decision: signer-group cross-validation*).
   - Computational metrics: parameters by component, inference latency per clip at batch size 1, and peak GPU memory (None on CPU); the mean epoch time is carried over from training.
   - Command line: `python evaluate.py <best.pt> --split test`.
-- **`main.py`**: `python main.py --spatial gat --temporal bilstm --seed 1`.
+- **`main.py`**: `python main.py --spatial gat --temporal bilstm --seed 1 --fold 0`. Options: `--fold` (0–4 or `fixed`, default `fixed`), `--folds-file`, `--device` (`auto`, `cpu`, `cuda`, `cuda:N`; an unknown or missing GPU fails at start-up), `--dataset-dir`, `--output-dir`, `--experiment`, `--wandb-mode`, `--no-test`. After training it evaluates the best checkpoint on the fold's test split. There are no command-line options for the ablation settings yet (see section 2).
 - **wandb:**
-  - logged config: all `Config` fields, `t_max`, the cell class names, the git commit and dirty flag, parameter counts, the device and the torch version;
+  - logged config: all `Config` fields, `t_max`, the cell class names, the git commit and dirty flag, parameter counts, the device and the torch version, the train and validation signers, the folds file's SHA-256, and the precision settings;
   - per epoch: `train/loss`, `train/acc`, `val/loss`, `val/acc`, `val/top5`, `lr` and epoch times;
   - summary: best val acc and loss, best epoch, epochs run, whether it stopped early, mean epoch time, peak GPU memory and parameter counts.
 
   **Grouping:**
   - group: `"{experiment}/{spatial}-{temporal}"`, so the seeds of one configuration aggregate and the four groups sit side by side;
   - job_type: the experiment;
-  - tags: experiment, spatial, temporal;
-  - run name: `{spatial}-{temporal}-s{seed}`.
+  - tags: experiment, spatial, temporal, `fold-{fold}`;
+  - run name: `{spatial}-{temporal}-s{seed}`, prefixed `f{fold}-` for a numbered fold.
+- **Precision:** `runtime.use_strict_fp32()` (training, evaluation and the benchmark) sets full IEEE FP32 for matmuls, cuDNN convolutions and cuDNN RNNs; see *Decision: full FP32 everywhere*.
 - **Determinism:** with `torch.use_deterministic_algorithms(True)`, all four configurations run forward and backward on CPU without any op refusing, and two runs with the same seed give bit-identical histories and weights. **CUDA is untested**: this machine has a CPU-only torch build. `seed_everything` sets `CUBLAS_WORKSPACE_CONFIG`, which CUDA requires for deterministic mode.
 - **Checked on real data** (2026-12-10): all four configurations trained for 3 epochs and were evaluated on test, using the 30-clip real subset in the 300-value layout. Mean epoch time on CPU was 17–28 s for 21 training clips. Parameter counts:
 
@@ -118,6 +122,7 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\` (`P_09`, `frame
   | GAT + BiLSTM | 18,432 | 50,176 | 576 | 650 | 69,834 |
 
   The Transformer arm has about 3× the BiLSTM arm's temporal parameters at the same width. That is a capacity difference between arms, not a hyperparameter, but the comparison has to acknowledge it.
+- **Checked on the full dataset** (2026-12-20): one epoch of GCN + Transformer on fold 0, on this machine's CPU. Training loss 2.299 (ln 10 = 2.303, as expected at the start), validation accuracy 16.6%, test accuracy 12.3% (chance 10%), test set exactly group 0's five signers. The epoch took 42 minutes, so real training needs the GPU computer.
 
 ### Dependencies: mediapipe 0.10.21 (decided 2026-12-10)
 
@@ -212,26 +217,37 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
   - `proj` is a Linear layer only where the widths differ (block 0: `C_in → hidden`).
   - Readout is `masked_max_pool`: mean over joints, then masked max over frames.
   - The forward pass takes `x: [N, T, V, C_in]` and `mask: [N, T]` (bool, True = real frame) and returns logits `[N, n_classes]`.
-- **`config.py`**: a `Config` dataclass with batch size 16, lr 1e-3, 100 epochs, `n_blocks` 2, `L_spatial` 1, `L_temporal` 1, `C_in` 4, `V` 75, `hidden` 64, `n_heads` 4, dropout 0.1, `n_classes` 10. **Modules never read `Config`**: only `main.py` should build objects from it.
+- **Architecture settings** (in the top-level `config.py`, identical for all arms): `n_blocks` 2, `L_spatial` 1, `L_temporal` 1, `C_in` 4, `V` 75, `hidden` 64, `n_heads` 4, 10 classes. So the model is spatial → temporal → spatial → temporal → pooling → linear head. **Modules never read `Config`**: only the entry points build objects from it.
 
-### Tests: `tests/`, 172 test functions (243 collected with parametrisation)
+### Tests: `tests/`, 285 collected
 
-`test_shapes`, `test_masking`, `test_pos_encoding`, `test_depth`, `test_bilstm`, `test_spatial` (includes `test_graph_matches_pipeline` and `test_graph_is_connected`), `test_gat`, `test_trust_channel`. Some tests execute notebook cells to check that the notebook definitions agree with the `models/` code.
+Run with `.venv/Scripts/python -m pytest -q` on this machine (about 1 minute). `uv run pytest -q` also works, but here it would first install the 2 GB CUDA torch from the lockfile; on the GPU computer use `uv run`. Files: `test_shapes`, `test_masking`, `test_pos_encoding`, `test_depth`, `test_bilstm`, `test_spatial`, `test_gat`, `test_trust_channel`, `test_data`, `test_train`, `test_evaluate`, `test_predictions`, `test_pipeline_notebook`, `test_folds`, `test_benchmark`. Some execute notebook cells, so the notebook's own code is what gets tested. New tests were mutation-checked: the code was broken on purpose to confirm each test can fail.
 
 ---
 
 ## 2. What is still a placeholder
 
-Nothing in the code. `data.py`, `train.py`, `evaluate.py` and `main.py` are implemented. Still open, and not to be picked by an agent: horizontal-flip augmentation (needs a left/right landmark swap in `data.py`), WLASL pretraining, focal loss, length-bucketed batching. The spatial dropout rate is decided (see *Decision: spatial dropout 0.2*); the temporal rate is 0.1, Vaswani et al.'s base-model rate and PyTorch's `TransformerEncoderLayer` default. The evaluation protocol is decided and built: signer-group cross-validation over 5 folds (see *Decision: signer-group cross-validation*). Not built: statistical tests, and a driver that runs the whole grid (the PowerShell loop in the GPU setup does that).
+Nothing in the main path: extraction, data loading, cross-validation, training, evaluation, per-clip predictions and the cost benchmark are implemented and tested.
 
-### Stale or inconsistent items, found while preparing this report
+**The three ablations are only partly wired** (checked 2026-12-21; nothing built yet):
 
-1. **Resolved (2026-12-17): the processed data is current.** The full pipeline ran on `videos_dataset`: 2,263 clips, `feature_dim` 300, trust in [0, 1], padding zero, `MAX_LEN` 271.
-2. **Resolved: §7 standardisation is retired.** It scrambled the trust channel and the zero-means-missing convention. See **Decision: §7 standardisation is retired**, below.
-3. **Fixed: `keypoint_dim` and the §8 comment.** §3 now writes `"keypoint_dim": FEATURE_DIM` (= 300) instead of the literal 291, and the §4 comment says `(n_frames, FEATURE_DIM)`. 291 was the feature size of the notebook's first version (`8341435`: 33 pose × 4 + 11 face × 3 + 2 × 21 × 3); nothing has ever read it. **Consumers should read `feature_dim`** (written by §6), not `keypoint_dim`. The `split_config.json` on disk still says 291, because it describes the stale 237-value data; it is rewritten correctly on the next pipeline run. The stale comment at the top of §8 (which said visibility was dropped) is fixed. It was only a comment: `to_nodes` keeps all four channels, which `test_to_nodes_keeps_four_channels` checks.
-4. **Fixed: stale text in `models/graph.py`.** The docstring now says 300 values and lists the four shortcut groups, and the comment about MediaPipe edges points to `tests/test_spatial.py::test_pose_edges_match_mediapipe`.
-5. **Resolved: `data.py` reads the pipeline's real format.** It reads `{split}.npz` (never `*_standardized.npz`), trims each clip to `lengths[i]`, and re-pads per batch. The feature width comes from `feature_dim`. Since 2026-12-10, §6 also stores the clip ids (`clips`), so ids no longer depend on `splits.csv` and the `.npz` coming from the same run. They arrive with the next pipeline run; the current `.npz` files on disk lack them and are stale anyway.
-6. **The README is out of date.** It says Python 3.11+ while `pyproject.toml` requires ≥3.12, and its project-structure section is stale. `requirements.txt` may not match `pyproject.toml`.
+| Ablation | Exists | Missing |
+|---|---|---|
+| Depth arrangement | `n_blocks`, `L_spatial`, `L_temporal` in `Config`, wired into the model, tested in `test_depth.py` | command-line options in `main.py` (today: edit `config.py`) |
+| Edge set | the four switches in `models/graph.py::build_edges` | `Config` fields, passing them through `runtime.build_model` (which always uses the default graph), options |
+| Trust channel | `Config.C_in`; the model accepts any channel count | a `SkeletonDataset` option to drop channel 3, wired to `C_in=3` (training refuses a `C_in` that disagrees with the data) |
+
+Every ablation run needs its own `--experiment` name: the run folder does not encode these settings.
+
+Still open, and not to be picked by an agent: horizontal-flip augmentation (needs a left/right landmark swap in `data.py`), WLASL pretraining, focal loss, length-bucketed batching, statistical tests.
+
+### Stale or inconsistent items
+
+1. **The README is out of date.** It says Python 3.11+ while `pyproject.toml` requires ≥3.12, and its project-structure section is stale. `requirements.txt` may not match `pyproject.toml`.
+2. **Consumers should read `feature_dim`** (written by §6), not `keypoint_dim` (both are 300 now; `keypoint_dim` was a stale 291 until the full run).
+3. **`analysis_cache/video_probe.csv` predates P_31's replaced videos** (2026-12-13); `scripts/dataset_stats.py` reads those nine videos directly. Re-running `dataset_analysis.ipynb` would refresh the cache.
+
+Resolved since the first report: the 237-value data on disk (re-extracted 2026-12-17), §7 standardisation (retired), the stale `models/graph.py` text, `data.py` reading the real format with clip ids.
 
 ---
 
@@ -359,7 +375,9 @@ Cost depends on the architecture only, not on trained weights, fold or seed, so 
 
 Settings, as deployed: deterministic algorithms off, `cudnn.benchmark` off, strict FP32 (`fp32_precision = "ieee"` for matmuls, cuDNN convolutions and cuDNN RNNs), PyTorch's fused fast paths allowed. Every row records the settings, warm-up/passes/repeats, device name, torch/CUDA/cuDNN versions and git commit. Re-running an arm replaces only that arm's rows.
 
-**Decision (2026-12-21): full FP32 everywhere.** In torch 2.14, `torch.backends.cudnn.conv.fp32_precision` and `torch.backends.cudnn.rnn.fp32_precision` default to `"tf32"` while matmuls default to full FP32, so on the RTX GPU the Transformer arm's `Conv1d` and the BiLSTM would have trained at lower precision than the GCN/GAT products. `runtime.use_strict_fp32()` sets all three to `"ieee"`; training, evaluation and the benchmark all call it, and each run logs the settings (`fp32_matmul`, `fp32_cudnn_conv`, `fp32_cudnn_rnn`). Cost: somewhat slower GPU training.
+### Decision: full FP32 everywhere (2026-12-21)
+
+In torch 2.14, `torch.backends.cudnn.conv.fp32_precision` and `torch.backends.cudnn.rnn.fp32_precision` default to `"tf32"` while matmuls default to full FP32, so on the RTX GPU the Transformer arm's `Conv1d` and the BiLSTM would have trained at lower precision than the GCN/GAT products. `runtime.use_strict_fp32()` sets all three to `"ieee"`; training, evaluation and the benchmark all call it, and each run logs the settings (`fp32_matmul`, `fp32_cudnn_conv`, `fp32_cudnn_rnn`). Cost: somewhat slower GPU training.
 
 ## Decision: spatial dropout 0.2
 
@@ -398,31 +416,21 @@ Decisions recorded there:
 - **Capacity differs between temporal arms.** At the same width, the Transformer arm has about 3× the BiLSTM arm's temporal parameters (149k vs 50k).
 - **Regularisation differs between temporal arms.** The Transformer cell has dropout inside; a one-layer BiLSTM has none.
 - **Activations differ between spatial arms.** GCN uses ReLU, GAT uses ELU, each following its paper.
+- **No on-device latency.** The target is phones, but cost is measured on a desktop GPU, a desktop CPU at fixed thread counts, and as FLOPs. Only a phone run after export to a mobile runtime would give true on-device latency.
+- **Time and memory depend on the hardware.** Compare arms only on the same GPU model. The per-run inference latency in `eval_test.json` is measured on each fold's own test clips, whose lengths differ by fold; use `benchmark.py` for the cost comparison. Compare training epochs with `train_time_s`, since `epoch_time_s` includes validation, whose size differs by fold.
+- **Deterministic training on CUDA is untested** (see *Setup on the GPU computer*).
 
 ## 3. Next steps, in order
 
-1. **Run the full extraction:** run the notebook **from §1**. `DIR_VIDEOS` already points at `videos_dataset`, and §1 applies rotation.
-   - **Estimate:** about 5–6 h. MediaPipe measured 17 / 14 / 13 frames/s on this machine for 480p / 1080p / 4K frames, so about 3.5 h for 189,738 frames, plus about 1.5–2 h for §1.
-   - **Resumable:** §1 and §2b write a completion marker per clip (`_frames_done.json`, `_keypoints_done.json`) after the clip's last file. If interrupted, simply re-run: finished clips are skipped, and interrupted or stale ones are cleared and redone. P_09's existing frames and old 237-value keypoints have no markers, so they are redone too. §7 is retired, so the run is 1 → 2a → 2b → 3 → 4 → 5 → 6 → 8 → 9. Check that `split_dataset/*.npz` has `X.shape[-1] == 300`, that trust values are in [0, 1] for real frames, and that `split_config.json` has the right `feature_dim`.
-2. ~~Write `data.py`~~ **Done 2026-12-10** (see *Data loading* above). `tests/test_data.py` covers:
-   - the exact mask;
-   - padding that is zero in all four channels;
-   - the round trip: Dataset → collate → trim gives back the original frames;
-   - batch invariance through `STModel`;
-   - **which file the Dataset opens** (`{split}.npz`, with decoy `*_standardized.npz` files present);
-   - a smaller last batch;
-   - full forward passes;
-   - the guards.
-3. ~~Extend `Config`, `main.py`, `train.py`, `evaluate.py`~~ **Done 2026-12-10** (see *Training and evaluation* above).
-4. **Sanity checks before any real runs.** Overfit one batch to about 100% accuracy for each of the four configurations. Confirm the loss starts near ln(10) ≈ 2.30.
-5. **Experiments:**
-   - main grid: {GCN, GAT} × {Transformer, BiLSTM}, several seeds each;
-   - edge-set ablation via `build_edges` flags;
-   - depth-arrangement ablation, e.g. N=3 with L_t=1 vs. N=1 with L_t=3;
-   - trust-channel ablation: C_in=3 by dropping channel 3 in the Dataset.
+Done: full extraction (2026-12-17), `data.py`, training and evaluation, per-clip predictions, signer-group cross-validation, dataset statistics, `--device`, the cost benchmark, full FP32.
 
-   Also record cost: parameter count, FLOPs or multiply-accumulates, inference latency.
-6. **Statistical caution.** Use several seeds and report mean ± std over folds and seeds. Paired tests run from the per-clip predictions pooled over the 5 folds' test sets (every clip is tested once per configuration and seed): McNemar between configurations on the same clips, Wilcoxon over per-signer accuracies.
-7. Housekeeping: update the README.
+1. **Set up the GPU computer** (steps 1–9 of *Setup on the GPU computer*), including copying the four files from `split_dataset`.
+2. **Pilot run:** `uv run python main.py --spatial gcn --temporal transformer --seed 0 --fold 0 --experiment pilot`. It checks that CUDA works with deterministic mode and measures how long one run takes, which decides how many seeds are affordable (cost: 20 runs per seed).
+3. **Sanity checks:** the first loss should be about ln(10) ≈ 2.30 (confirmed on CPU: 2.299), and each of the four configurations should be able to overfit one batch to about 100% accuracy.
+4. **Cost benchmark** (step 12), with nothing else running, then commit `benchmarks/`.
+5. **Main grid:** {GCN, GAT} × {Transformer, BiLSTM} × 5 folds × S seeds, with `--experiment main-grid`. Two GPUs can share it (`--device cuda:0` / `cuda:1`).
+6. **Ablations:** first finish their wiring (section 2), then run edge set, depth arrangement and trust channel, each under its own `--experiment`.
+7. **Analysis:** accuracy as mean ± std over folds and seeds; paired tests from the per-clip predictions pooled over the 5 folds' test sets (McNemar between configurations on the same clips, Wilcoxon over per-signer accuracies); cost table and Pareto plots from `benchmarks/summary.csv`.
+8. **Housekeeping:** update the README; merge `test/audit-gaps` into `main` (e.g. through a pull request).
 
 Commit style used so far: `feat: …` subject lines, one feature per commit, tests in the same commit.
