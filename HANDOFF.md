@@ -8,7 +8,7 @@
 - the depth is tuned per arm on validation data under a rule fixed in advance;
 - both ablations, the edge set and the trust channel, are wired.
 
-**Still to decide:** the depth candidates and the number of seeds, both after the pilot shows how long one run takes. **No real training run has happened yet**: training is meant for the Windows GPU computer (RTX 50-series), following *Setup on the GPU computer* below. This machine's CPU needs about 42 minutes per epoch.
+**Still to decide:** the depth candidates and the number of seeds, both after the pilot shows how long one run takes. **No real training run has happened yet**: training is meant for the Windows GPU computer (RTX 50-series), following *Setup on the GPU computer* (just before *Pilot run*). This machine's CPU needs about 42 minutes per epoch.
 
 History: written against `89d26f2` (2026-10-17); updated 2026-12-09 (test audit, §7 retired), 2026-12-10 (`data.py`, training, evaluation), 2026-12-13 (dataset analysis), 2026-12-17 (full extraction), 2026-12-20 (cross-validation, dataset statistics), 2026-12-21 (`--device`, benchmark, full FP32, edge-set ablation, depth tuning, trust-channel ablation).
 
@@ -155,55 +155,6 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
   - **Hands differ slightly,** from mediapipe's hand model: mean |Δ| 1e-5, max 5.7e-3 in normalised coordinates (left), max 1.3e-4 (right). Detection is identical: the same 128 left-hand and 103 right-hand frames.
 - **Re-run the probe** (`probe` and then `compare`) whenever the mediapipe version changes.
 
-**Training on the GPU computer (Windows, RTX 50-series).** Set up 2026-12-15.
-- **The torch build:** PyPI only ships CPU-only torch for Windows, so `pyproject.toml` takes torch from PyTorch's CUDA 13.0 index on Windows (`[tool.uv.sources]`, `pytorch-cu130`), locked as **torch 2.14.1+cu130**. RTX 50-series (Blackwell) cards need CUDA ≥ 12.8; cu130 is the build PyTorch publishes for this version, and it needs an **NVIDIA driver ≥ 580**. Linux keeps PyPI's torch 2.14.0, which bundles CUDA.
-- **This machine is affected too:** the next `uv sync` / `uv run` here also installs the CUDA build, a 1.9 GB download. It runs fine on a CPU.
-- **Setup on the GPU computer, step by step:**
-  1. **On the extraction computer**, copy the four training files from `C:\Users\isabe\signapp\split_dataset\` (about 160 MB, not in git): `train.npz`, `val.npz`, `test.npz`, `split_config.json`. Nothing else in that folder is needed (`splits.csv` is only a record of the split).
-  2. **Check the driver:** `nvidia-smi` must show driver version 580 or newer; otherwise update it from NVIDIA.
-  3. **Install Git and uv**, then reopen PowerShell:
-     ```powershell
-     winget install Git.Git astral-sh.uv
-     ```
-  4. **Clone the branch:**
-     ```powershell
-     mkdir C:\Users\<you>\signapp
-     cd C:\Users\<you>\signapp
-     git clone -b test/audit-gaps https://github.com/iflores18/signapp_thesis.git signapp
-     ```
-  5. **Place the data** in `C:\Users\<you>\signapp\split_dataset\`, next to the `signapp` folder, not inside it: `Config.dataset_dir` is `../split_dataset`, relative to the folder you run from (`--dataset-dir` overrides it).
-  6. **Install the environment** (torch is about 2 GB):
-     ```powershell
-     cd signapp
-     uv sync
-     ```
-  7. **Check the GPU** — should print `True` and the card's name:
-     ```powershell
-     uv run python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
-     ```
-  8. **Run the tests:** `uv run pytest -q`, all should pass.
-  9. **wandb:** `uv run wandb login` (API key from wandb.ai/authorize), or add `--wandb-mode offline` to the training command.
-  10. **Train.** The thesis protocol is signer-group cross-validation over 5 folds (see *Decision: signer-group cross-validation*). One run is one arm on one fold with one seed:
-      ```powershell
-      uv run python main.py --spatial gcn --temporal transformer --seed 0 --fold 0
-      ```
-      This needs `tuning\chosen_depths.json`, written by the depth tuning (see *Depth tuning*), and refuses to run without it. **Order:** pilot (see *Pilot run*) → depth tuning → main grid; see *3. Next steps*.
-      Every arm on every fold, one seed (20 runs):
-      ```powershell
-      foreach ($f in 0..4) { foreach ($s in "gcn","gat") { foreach ($t in "transformer","bilstm") { uv run python main.py --spatial $s --temporal $t --seed 0 --fold $f } } }
-      ```
-      Each run trains, then evaluates its best checkpoint on that fold's test signers. It writes `best.pt`, `history.json`, `summary.json`, `predictions_test.csv` / `.json`, `eval_test.json` and the confusion matrix to `runs\<experiment>\<fold>\<spatial>-<temporal>-<depth>-s<seed>\` (depth as `N2-Ls1-Lt1`). 
-      **Choosing a GPU:** `--device cuda:0` or `--device cuda:1` (default `auto` = CUDA's current device, normally GPU 0; `cpu` also works). The numbering is CUDA's, which normally matches `nvidia-smi`. With two GPUs, two PowerShell windows can share the grid, e.g. folds 0–2 on `cuda:0` and folds 3–4 on `cuda:1`. A GPU index that does not exist fails at start-up.
-  11. **Later code changes:** `git pull`, then `uv sync`.
-  12. **Inference cost** (once per arm, not per run; nothing else may be using either GPU):
-      ```powershell
-      uv run python benchmark.py --device cuda:0
-      uv run python benchmark.py --device cpu --threads 1
-      uv run python benchmark.py --device cpu --threads 4
-      ```
-      Each arm is measured at its tuned depth (`tuning\chosen_depths.json`), so run this after the depth tuning. Results go to `benchmarks\` (`cost.csv`, `summary.csv`, `figures\`); see *Inference cost: `benchmark.py`*. The GPU sweep takes a few minutes; each CPU sweep roughly 5–15 minutes per arm.
-- **CPU and GPU runs differ slightly:** the same seed gives slightly different numbers on CPU and GPU, because their floating-point arithmetic differs. Compare arms only within one device.
-- **Untested on CUDA:** `deterministic=True`. If a run stops with an error about a missing deterministic implementation, that is a decision to make, not a bug.
 - **Splitting the dependencies is still possible:** if training ever moves to a machine where mediapipe is unwanted, split them into two conflicting uv groups (extraction and training). Not needed now: mediapipe 0.10.21 installs on Windows and Linux.
 
 ### Models: `models/`
@@ -535,6 +486,66 @@ Decisions recorded there:
 - **Time and memory depend on the hardware.** Compare arms only on the same GPU model. The per-run inference latency in `eval_test.json` is measured on each fold's own test clips, whose lengths differ by fold; use `benchmark.py` for the cost comparison. Compare training epochs with `train_time_s`, since `epoch_time_s` includes validation, whose size differs by fold.
 - **Deterministic training on CUDA is untested** (see *Setup on the GPU computer*).
 - **Shortcut edges are a design choice to be tested,** not derived from data; the wrist–shoulder edge's original robustness reason does not apply to this dataset (see *The graph's shortcut edges*).
+
+## Setup on the GPU computer (Windows, RTX 50-series)
+
+Set up 2026-12-15. All training runs on the GPU computer: the extraction computer is CPU-only and needs about 42 minutes per epoch. After step 9, continue with *Pilot run* below.
+
+### The torch build
+
+- **The torch build:** PyPI only ships CPU-only torch for Windows, so `pyproject.toml` takes torch from PyTorch's CUDA 13.0 index on Windows (`[tool.uv.sources]`, `pytorch-cu130`), locked as **torch 2.14.1+cu130**. RTX 50-series (Blackwell) cards need CUDA ≥ 12.8; cu130 is the build PyTorch publishes for this version, and it needs an **NVIDIA driver ≥ 580**. Linux keeps PyPI's torch 2.14.0, which bundles CUDA.
+- **The extraction computer is affected too:** the next `uv sync` / `uv run` there also installs the CUDA build, a 1.9 GB download. It runs fine on a CPU.
+
+### Step by step
+
+1. **On the extraction computer**, copy the four training files from `C:\Users\isabe\signapp\split_dataset\` (about 160 MB, not in git): `train.npz`, `val.npz`, `test.npz`, `split_config.json`. Nothing else in that folder is needed (`splits.csv` is only a record of the split).
+2. **Check the driver:** `nvidia-smi` must show driver version 580 or newer; otherwise update it from NVIDIA.
+3. **Install Git and uv**, then reopen PowerShell:
+   ```powershell
+   winget install Git.Git astral-sh.uv
+   ```
+4. **Clone the branch:**
+   ```powershell
+   mkdir C:\Users\<you>\signapp
+   cd C:\Users\<you>\signapp
+   git clone -b test/audit-gaps https://github.com/iflores18/signapp_thesis.git signapp
+   ```
+5. **Place the data** in `C:\Users\<you>\signapp\split_dataset\`, next to the `signapp` folder, not inside it: `Config.dataset_dir` is `../split_dataset`, relative to the folder you run from (`--dataset-dir` overrides it).
+6. **Install the environment** (torch is about 2 GB):
+   ```powershell
+   cd signapp
+   uv sync
+   ```
+7. **Check the GPU** — should print `True` and the card's name:
+   ```powershell
+   uv run python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+   ```
+8. **Run the tests:** `uv run pytest -q`, all should pass.
+9. **wandb:** `uv run wandb login` (API key from wandb.ai/authorize), or add `--wandb-mode offline` to the training command.
+10. **Train.** The thesis protocol is signer-group cross-validation over 5 folds (see *Decision: signer-group cross-validation*). One run is one arm on one fold with one seed:
+    ```powershell
+    uv run python main.py --spatial gcn --temporal transformer --seed 0 --fold 0
+    ```
+    This needs `tuning\chosen_depths.json`, written by the depth tuning (see *Depth tuning*), and refuses to run without it. **Order:** pilot (see *Pilot run*) → depth tuning → main grid; see *3. Next steps*.
+    Every arm on every fold, one seed (20 runs):
+    ```powershell
+    foreach ($f in 0..4) { foreach ($s in "gcn","gat") { foreach ($t in "transformer","bilstm") { uv run python main.py --spatial $s --temporal $t --seed 0 --fold $f } } }
+    ```
+    Each run trains, then evaluates its best checkpoint on that fold's test signers. It writes `best.pt`, `history.json`, `summary.json`, `predictions_test.csv` / `.json`, `eval_test.json` and the confusion matrix to `runs\<experiment>\<fold>\<spatial>-<temporal>-<depth>-s<seed>\` (depth as `N2-Ls1-Lt1`). 
+    **Choosing a GPU:** `--device cuda:0` or `--device cuda:1` (default `auto` = CUDA's current device, normally GPU 0; `cpu` also works). The numbering is CUDA's, which normally matches `nvidia-smi`. With two GPUs, two PowerShell windows can share the grid, e.g. folds 0–2 on `cuda:0` and folds 3–4 on `cuda:1`. A GPU index that does not exist fails at start-up.
+11. **Later code changes:** `git pull`, then `uv sync`.
+12. **Inference cost** (once per arm, not per run; nothing else may be using either GPU):
+    ```powershell
+    uv run python benchmark.py --device cuda:0
+    uv run python benchmark.py --device cpu --threads 1
+    uv run python benchmark.py --device cpu --threads 4
+    ```
+    Each arm is measured at its tuned depth (`tuning\chosen_depths.json`), so run this after the depth tuning. Results go to `benchmarks\` (`cost.csv`, `summary.csv`, `figures\`); see *Inference cost: `benchmark.py`*. The GPU sweep takes a few minutes; each CPU sweep roughly 5–15 minutes per arm.
+
+### Notes
+
+- **CPU and GPU runs differ slightly:** the same seed gives slightly different numbers on CPU and GPU, because their floating-point arithmetic differs. Compare arms only within one device.
+- **Untested on CUDA:** `deterministic=True`. If a run stops with an error about a missing deterministic implementation, that is a decision to make, not a bug.
 
 ## Pilot run (before the depth tuning)
 
