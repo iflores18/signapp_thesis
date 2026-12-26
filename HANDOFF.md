@@ -187,7 +187,7 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
       ```powershell
       uv run python main.py --spatial gcn --temporal transformer --seed 0 --fold 0
       ```
-      This needs `tuning\chosen_depths.json`, written by the depth tuning (see *Depth tuning*), and refuses to run without it. **Order:** pilot (`--experiment pilot --depth N2-Ls1-Lt1`) → depth tuning → main grid; see *3. Next steps*.
+      This needs `tuning\chosen_depths.json`, written by the depth tuning (see *Depth tuning*), and refuses to run without it. **Order:** pilot (see *Pilot run*) → depth tuning → main grid; see *3. Next steps*.
       Every arm on every fold, one seed (20 runs):
       ```powershell
       foreach ($f in 0..4) { foreach ($s in "gcn","gat") { foreach ($t in "transformer","bilstm") { uv run python main.py --spatial $s --temporal $t --seed 0 --fold $f } } }
@@ -536,14 +536,60 @@ Decisions recorded there:
 - **Deterministic training on CUDA is untested** (see *Setup on the GPU computer*).
 - **Shortcut edges are a design choice to be tested,** not derived from data; the wrist–shoulder edge's original robustness reason does not apply to this dataset (see *The graph's shortcut edges*).
 
+## Pilot run (before the depth tuning)
+
+The pilot comes first on the GPU computer, after setup steps 1–9. It checks that training works on CUDA and measures how long a run takes. That time decides the depth candidates and the number of seeds. Pilot runs go under `--experiment pilot`, so they never mix with real runs.
+
+**Always use `--no-test` for the pilot.** The pilot uses fold 0, and its results feed decisions (candidates, seeds). Without `--no-test`, each run would score fold 0's test signers, and those numbers would then influence the setup.
+
+**Step 1: one run, to check that everything works.**
+```powershell
+uv run python main.py --spatial gcn --temporal transformer --seed 0 --fold 0 --experiment pilot --depth N2-Ls1-Lt1 --no-test
+```
+Check:
+- **It starts on the GPU.** wandb's config shows `device_type: cuda`. To pick a card, add `--device cuda:0` or `--device cuda:1`.
+- **No determinism error.** Deterministic mode has never run on CUDA. If it stops with an error about an operation having no deterministic implementation, write down the operation's name and stop there. Whether to work around it or turn determinism off is a decision to make, not a bug to patch.
+- **First-epoch training loss near 2.30** (ln 10, chance level for 10 classes). It's the first entry's `train_loss` in `history.json`. The CPU check gave 2.299. Much higher, or NaN, means something is wrong.
+- **The loss goes down** over the epochs, and validation accuracy rises above 10% (chance).
+
+**Step 2: the other three arms**, because their cost differs: GAT costs more than GCN, and the BiLSTM steps through frames one at a time.
+```powershell
+foreach ($a in @("gcn bilstm", "gat transformer", "gat bilstm")) { $s, $t = $a.Split(" "); uv run python main.py --spatial $s --temporal $t --seed 0 --fold 0 --experiment pilot --depth N2-Ls1-Lt1 --no-test }
+```
+The two GPUs can split the arms (add `--device cuda:0` / `cuda:1` and run them in two PowerShell windows), but time each arm alone on its GPU. Two runs sharing one card slow each other down.
+
+**Step 3: read the timings.** Each run writes `summary.json` to `runs\pilot\0\<spatial>-<temporal>-N2-Ls1-Lt1-s0\`:
+```powershell
+Get-ChildItem runs\pilot\0\*\summary.json | ForEach-Object { Get-Content $_ | ConvertFrom-Json } | Select-Object spatial, temporal, epochs_run, stopped_early, mean_epoch_time_s, peak_gpu_memory_mb, best_val_acc, best_epoch | Format-Table
+```
+- **Run time** = `epochs_run` × `mean_epoch_time_s`. Runs stop early at different epochs, so treat one run as a rough guide. A run that went all 100 epochs is the worst case.
+- **Deeper models take longer.** Time grows roughly with the number of layers, so a 3-block model costs about 1.5× this 2-block one. Use that to estimate the larger candidates.
+- `peak_gpu_memory_mb` shows whether memory is a constraint (it shouldn't be at this size).
+- `best_val_acc` here is only a sanity check, not a result: it uses N2-Ls1-Lt1 on one fold.
+
+**Step 4: size the experiment.** With *t* the average run time per arm in hours, *C* depth candidates, *S* seeds and *G* GPUs:
+
+| Stage | Runs |
+|---|---|
+| Depth tuning (1 seed) | 4 arms × 5 folds × *C* |
+| Main grid | 4 × 5 × *S* = 20 *S* |
+| Trust ablation | 20 *S* |
+| Edge ablation (5 edge sets) | 100 *S* on all arms, or 50 *S* on 2 arms |
+
+Total hours ≈ (total runs × *t*) / *G*. Example: *t* = 0.5 h, *C* = 6, *S* = 3 → 120 + 60 + 60 + 300 = 540 runs ≈ 135 hours on 2 GPUs.
+
+Then **write the depth candidates and the number of seeds into this file** (*Depth tuning* and *3. Next steps*) and commit, before any tuning run starts. That keeps the choice fixed in advance.
+
+**Not built yet: the "overfit one batch" check.** Section 3 lists it as a sanity check: each arm should reach about 100% accuracy when it trains repeatedly on one small batch. No script does this yet. Ask for one before the pilot if you want the check.
+
 ## 3. Next steps, in order
 
 Done: full extraction (2026-12-17), `data.py`, training and evaluation, per-clip predictions, signer-group cross-validation, dataset statistics, `--device`, the cost benchmark, full FP32, edge-set ablation wiring, depth-tuning wiring, trust-channel ablation wiring.
 
 1. **Set up the GPU computer** (steps 1–9 of *Setup on the GPU computer*), including copying the four files from `split_dataset`.
-2. **Pilot run:** `uv run python main.py --spatial gcn --temporal transformer --seed 0 --fold 0 --experiment pilot --depth N2-Ls1-Lt1`. It checks that CUDA works with deterministic mode and measures how long one run takes, which decides the depth candidates and how many seeds are affordable (20 main-grid runs per seed, plus the tuning runs).
-3. **Sanity checks:** the first loss should be about ln(10) ≈ 2.30 (confirmed on CPU: 2.299), and each of the four configurations should be able to overfit one batch to about 100% accuracy.
-4. **Fix the depth candidates** in *Depth tuning* (the rule is already fixed), then run the tuning and `tuning.py`, and commit `tuning/`.
+2. **Pilot run:** see *Pilot run (before the depth tuning)*: one run to check CUDA, determinism and the first loss, then the other three arms for their timings, all with `--experiment pilot --no-test`.
+3. **Decide the depth candidates and the number of seeds** from the pilot's timings (step 4 of the pilot section), and write them into this file before any tuning run. Optionally, first add and run the overfit-one-batch check (not built yet).
+4. **Depth tuning:** run the candidates from step 3 (the rule is already fixed), then `tuning.py`, and commit `tuning/`.
 5. **Cost benchmark** (step 12), at the chosen depths, with nothing else running, then commit `benchmarks/`.
 6. **Main grid:** {GCN, GAT} × {Transformer, BiLSTM} × 5 folds × S seeds, with `--experiment main-grid`, each arm at its chosen depth (automatic). Two GPUs can share it (`--device cuda:0` / `cuda:1`).
 7. **Ablations** (analysis only; they do not change the main configuration): the edge set (`--edges`) and the trust channel (`--no-trust`), both at the chosen depths. Each runs under its own `--experiment`.
