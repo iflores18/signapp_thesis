@@ -117,7 +117,7 @@ def test_evaluate_checkpoint_writes_results_and_confusion(dataset_dir, model_and
     save_checkpoint(path, model, config, 2, epoch=4, label_names=ds.label_names,
                     git_commit="abc", training={"mean_epoch_time_s": 1.5, "peak_gpu_memory_mb": None})
 
-    results = evaluate_checkpoint(path, split="test", out_dir=tmp_path / "eval")
+    results = evaluate_checkpoint(path, split="test", out_dir=tmp_path / "eval", device="cpu")
 
     saved = json.loads((tmp_path / "eval" / "eval_test.json").read_text(encoding="utf-8"))
     assert saved["checkpoint_epoch"] == 4 and saved["n_clips"] == len(ds)

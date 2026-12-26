@@ -111,7 +111,7 @@ def test_training_records_the_edge_set(dataset_dir, tmp_path):
     logger = Logger()
     flags = {**ALL_OFF, "edges_hand_to_face": True}
     train(Config(dataset_dir=str(dataset_dir), output_dir=str(tmp_path), n_classes=2, epochs=1,
-                 wandb_mode="disabled", experiment="ablation-edges", **flags), logger=logger)
+                 wandb_mode="disabled", device="cpu", experiment="ablation-edges", **flags), logger=logger)
     assert logger.config["edge_set"] == "bone+hand_to_face"
     assert logger.config["n_edges"] == 82 + 8
     assert all(logger.config[k] == v for k, v in flags.items())

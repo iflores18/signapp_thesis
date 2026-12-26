@@ -31,8 +31,10 @@ def dataset_dir(pipeline, tmp_path_factory):
 
 
 def make_config(dataset_dir, tmp_path, **overrides):
+    # device="cpu": the tests compare tensors built on the CPU with the model's,
+    # and must give the same answer on a GPU machine, where "auto" picks CUDA.
     values = dict(dataset_dir=str(dataset_dir), output_dir=str(tmp_path / "runs"),
-                  n_classes=2, epochs=2, wandb_mode="disabled")
+                  n_classes=2, epochs=2, wandb_mode="disabled", device="cpu")
     values.update(overrides)
     return Config(**values)
 

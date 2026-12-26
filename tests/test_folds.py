@@ -179,7 +179,8 @@ def test_fold_mode_guards(cv_data, tmp_path):
 def test_training_and_evaluation_on_a_fold_keep_signers_apart(cv_data, tmp_path):
     dataset_dir, folds_file = cv_data
     config = Config(dataset_dir=str(dataset_dir), folds_file=str(folds_file), fold=1,
-                    output_dir=str(tmp_path / "runs"), n_classes=2, epochs=1, wandb_mode="disabled")
+                    output_dir=str(tmp_path / "runs"), n_classes=2, epochs=1, wandb_mode="disabled",
+                    device="cpu")
     assert config.fold == "1"
 
     class Logger:

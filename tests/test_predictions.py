@@ -73,7 +73,7 @@ def test_one_row_per_clip_and_the_datasets_clips(dataset_dir, tmp_path, split):
     if split == "train":
         assert len(set(ds.lengths.tolist())) > 1            # padding happens in this batch
 
-    evaluate_checkpoint(path, split=split)
+    evaluate_checkpoint(path, split=split, device="cpu")
     rows = read_rows(path.parent / f"predictions_{split}.csv")
 
     assert len(rows) == len(ds)
@@ -86,7 +86,7 @@ def test_one_row_per_clip_and_the_datasets_clips(dataset_dir, tmp_path, split):
 
 def test_row_contents(dataset_dir, tmp_path):
     path, _ = make_checkpoint(dataset_dir, tmp_path, spatial="gat", temporal="bilstm", seed=9)
-    evaluate_checkpoint(path, split="train")
+    evaluate_checkpoint(path, split="train", device="cpu")
     names = SkeletonDataset(dataset_dir, "train").label_names
     for row in read_rows(path.parent / "predictions_train.csv"):
         assert (row["experiment"], row["spatial"], row["temporal"], row["seed"], row["fold"],
@@ -102,7 +102,7 @@ def test_logits_round_trip_exactly(dataset_dir, tmp_path):
     """Saved logits reproduce the model's float32 logits bit for bit, so
     top-5, calibration and ranking metrics need no checkpoint reload."""
     path, config = make_checkpoint(dataset_dir, tmp_path)
-    evaluate_checkpoint(path, split="train")
+    evaluate_checkpoint(path, split="train", device="cpu")
     ds = SkeletonDataset(dataset_dir, "train")
     from runtime import load_checkpoint
 
@@ -121,7 +121,7 @@ def test_logits_round_trip_exactly(dataset_dir, tmp_path):
 @pytest.mark.parametrize("split", SPLITS)
 def test_accuracy_recomputed_from_the_file_matches_the_report(dataset_dir, tmp_path, split):
     path, _ = make_checkpoint(dataset_dir, tmp_path)
-    results = evaluate_checkpoint(path, split=split)
+    results = evaluate_checkpoint(path, split=split, device="cpu")
     table = load_predictions(tmp_path, split=split)
     names = SkeletonDataset(dataset_dir, split).label_names
 
@@ -137,7 +137,7 @@ def test_accuracy_recomputed_from_the_file_matches_the_report(dataset_dir, tmp_p
 
 def test_round_trip_per_signer_accuracy(dataset_dir, tmp_path):
     path, _ = make_checkpoint(dataset_dir, tmp_path)
-    results = evaluate_checkpoint(path, split="train")      # signers P_01, P_02
+    results = evaluate_checkpoint(path, split="train", device="cpu")      # signers P_01, P_02
     table = load_predictions(tmp_path)
 
     from_file = table.groupby("signer")["correct"].agg(["count", "mean"])
@@ -153,9 +153,9 @@ def test_round_trip_per_signer_accuracy(dataset_dir, tmp_path):
 def test_two_configurations_write_distinguishable_files(dataset_dir, tmp_path):
     a, _ = make_checkpoint(dataset_dir, tmp_path, spatial="gcn", temporal="transformer")
     b, _ = make_checkpoint(dataset_dir, tmp_path, spatial="gat", temporal="bilstm")
-    evaluate_checkpoint(a, split="test")
+    evaluate_checkpoint(a, split="test", device="cpu")
     first = (a.parent / "predictions_test.csv").read_bytes()
-    evaluate_checkpoint(b, split="test")
+    evaluate_checkpoint(b, split="test", device="cpu")
 
     assert a.parent != b.parent
     assert (a.parent / "predictions_test.csv").read_bytes() == first   # untouched
@@ -174,7 +174,7 @@ def test_folds_and_seeds_do_not_overwrite_each_other(dataset_dir, tmp_path):
     paths = [make_checkpoint(dataset_dir, tmp_path, fold=f, seed=s, folds_file=folds_file)[0]
              for f, s in (("0", 0), ("1", 0), ("0", 1))]
     for p in paths:
-        evaluate_checkpoint(p, split="val")
+        evaluate_checkpoint(p, split="val", device="cpu")
     assert len({p.parent for p in paths}) == 3
     table = load_predictions(tmp_path)
     # Each run's rows are exactly its fold's validation clips, pooled from all files.
@@ -199,7 +199,7 @@ def test_run_directory_contains_every_identity_component(tmp_path):
 def test_loading_rejects_a_clip_repeated_for_the_same_run(dataset_dir, tmp_path):
     """A run copied or evaluated twice into the tree would double-count clips."""
     path, _ = make_checkpoint(dataset_dir, tmp_path)
-    evaluate_checkpoint(path, split="test")
+    evaluate_checkpoint(path, split="test", device="cpu")
     copy = tmp_path / "copy"
     copy.mkdir()
     for suffix in (".csv", ".json"):
@@ -248,7 +248,7 @@ def test_dataset_rejects_duplicate_clip_ids(dataset_dir, tmp_path):
 
 def test_sidecar_describes_the_file(dataset_dir, tmp_path):
     path, config = make_checkpoint(dataset_dir, tmp_path)
-    evaluate_checkpoint(path, split="test")
+    evaluate_checkpoint(path, split="test", device="cpu")
     csv_path = path.parent / "predictions_test.csv"
     sidecar = json.loads(csv_path.with_suffix(".json").read_text(encoding="utf-8"))
 
@@ -270,5 +270,5 @@ def test_predictions_do_not_need_wandb(dataset_dir, tmp_path, monkeypatch):
     with pytest.raises(ImportError):
         import wandb  # noqa: F401
     path, _ = make_checkpoint(dataset_dir, tmp_path)
-    evaluate_checkpoint(path, split="test")
+    evaluate_checkpoint(path, split="test", device="cpu")
     assert (path.parent / "predictions_test.csv").exists()
