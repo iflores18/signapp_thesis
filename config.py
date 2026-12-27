@@ -34,15 +34,22 @@ class Config:
     lr: float = 1e-3
     weight_decay: float = 0.0
     scheduler: str = "cosine"       # torch.optim.lr_scheduler.CosineAnnealingLR
-    # T_max of the cosine schedule, in epochs. None means `epochs`: the schedule
-    # is laid out over the full budget and is deliberately left unfinished when
-    # early stopping fires first.
+    # T_max of the cosine schedule, in epochs. None means `epochs`: the rate
+    # decays from lr to lr_min over exactly the training budget.
     cosine_t_max: int | None = None
     lr_min: float = 0.0             # eta_min of the cosine schedule
+    # Fixed budget (decided 2026-12-26): every run trains all `epochs`, so every
+    # arm and depth gets the identical schedule, decayed to lr_min at the end.
+    # The checkpoint is still the best validation epoch (train.py). The value
+    # is to be set from the fixed-budget pilot (HANDOFF.md, "Pilot run").
     epochs: int = 100
-    # Stop when validation loss has not reached a new minimum for this many
-    # consecutive epochs.
-    early_stopping_patience: int = 10
+    # Early stopping is off (None). The pilot showed why: with patience 10 runs
+    # stopped near epoch 30 of 100, so the cosine schedule never got below 81%
+    # of lr, and when it fired depended on the run, so arms and depths would
+    # have trained under different effective schedules. An integer turns it
+    # back on: stop when validation loss has not reached a new minimum for that
+    # many consecutive epochs.
+    early_stopping_patience: int | None = None
     loss: str = "cross_entropy"
     batch_size: int = 32            # used only by the DataLoader
 

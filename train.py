@@ -8,16 +8,19 @@ Per epoch: one pass over the training split, then validation with
 Two separate decisions are made from validation:
 
   * Checkpoint selection: keep the epoch with the best validation accuracy, not
-    the last one. Validation has few clips (15 on the current data), so
-    accuracies tie often; a tie goes to the epoch with the lower validation
-    loss, and a tie on both keeps the earlier epoch.
-  * Early stopping: stop once validation loss has not reached a new minimum for
-    `early_stopping_patience` consecutive epochs.
+    the last one. Accuracies are ratios of a few hundred clips and can tie; a
+    tie goes to the epoch with the lower validation loss, and a tie on both
+    keeps the earlier epoch. This is what guards against overfitting.
+  * Early stopping: off by default (`early_stopping_patience` None; decided
+    2026-12-26), so every run trains the full budget under the same schedule.
+    With an integer patience, training stops once validation loss has not
+    reached a new minimum for that many consecutive epochs.
 
 The learning rate follows CosineAnnealingLR with T_max = `config.t_max`
-(= `epochs` by default), stepped once per epoch. When early stopping fires
-first, the schedule is left unfinished: at epoch e the rate is
-lr_min + (lr - lr_min) * (1 + cos(pi * e / T_max)) / 2.
+(= `epochs` by default), stepped after each epoch: epoch e (counted from 1)
+trains at lr_min + (lr - lr_min) * (1 + cos(pi * (e - 1) / T_max)) / 2, so with
+T_max = epochs the last epoch trains just above lr_min (0.6% of lr at 20
+epochs, 0.1% at 50) and the schedule reaches lr_min as the budget ends.
 
 Every hyperparameter comes from the Config and is shared by all four
 configurations; only `spatial` and `temporal` differ between them.
@@ -116,7 +119,8 @@ def build_run(config: Config) -> SimpleNamespace:
         device=device, train_set=train_set, val_set=val_set,
         train_loader=train_loader, val_loader=val_loader, model=model,
         optimizer=optimizer, scheduler=scheduler, criterion=nn.CrossEntropyLoss(),
-        early_stopping=EarlyStopping(config.early_stopping_patience),
+        early_stopping=(None if config.early_stopping_patience is None
+                        else EarlyStopping(config.early_stopping_patience)),
         n_classes=n_classes,
     )
 
@@ -255,7 +259,7 @@ def train(config: Config, logger=None) -> dict:
                     "lr": lr, "time/train_epoch_s": train_time, "time/epoch_s": epoch_time,
                     "best/val_acc": best["val_acc"]}, step=epoch)
 
-        if run.early_stopping.step(val_loss):
+        if run.early_stopping is not None and run.early_stopping.step(val_loss):
             stopped_early = True
             break
 

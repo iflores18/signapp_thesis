@@ -1,16 +1,18 @@
 # signapp — status report and handoff
 
-**Current status (2026-12-21, branch `test/audit-gaps`, code as of `514fcae`, pushed; 24 commits ahead of `main`, not merged).** Everything needed for the thesis experiments is built and tested (365 tests pass):
+**Current status (2026-12-26, branch `test/audit-gaps`, not merged into `main`).** Everything needed for the thesis experiments is built and tested (367 tests pass):
 - the full dataset is extracted (2,263 clips, 26 signers);
 - the evaluation protocol is decided and implemented (signer-group cross-validation, 5 folds);
 - training and evaluation write per-clip predictions;
 - a separate benchmark measures inference cost;
 - the depth is tuned per arm on validation data under a rule fixed in advance;
-- both ablations, the edge set and the trust channel, are wired.
+- both ablations, the edge set and the trust channel, are wired;
+- **the first pilot ran on the GPU** (2026-12-26, see *Pilot run*): CUDA and deterministic mode work, about 4.2 s per epoch;
+- **training now uses a fixed budget without early stopping** (decided 2026-12-26, see *Decision: fixed training budget*).
 
-**Still to decide:** the depth candidates and the number of seeds, both after the pilot shows how long one run takes. **No real training run has happened yet**: training is meant for the Windows GPU computer (RTX 50-series), following *Setup on the GPU computer* (just before *Pilot run*). This machine's CPU needs about 42 minutes per epoch.
+**Still to decide, in this order:** the epoch budget (from a fixed-budget pilot), then the depth candidates and the number of seeds. **No thesis run has happened yet**: training is meant for the Windows GPU computer (RTX 50-series), following *Setup on the GPU computer* (just before *Pilot run*). This machine's CPU needs about 42 minutes per epoch.
 
-History: written against `89d26f2` (2026-10-17); updated 2026-12-09 (test audit, §7 retired), 2026-12-10 (`data.py`, training, evaluation), 2026-12-13 (dataset analysis), 2026-12-17 (full extraction), 2026-12-20 (cross-validation, dataset statistics), 2026-12-21 (`--device`, benchmark, full FP32, edge-set ablation, depth tuning, trust-channel ablation).
+History: written against `89d26f2` (2026-10-17); updated 2026-12-09 (test audit, §7 retired), 2026-12-10 (`data.py`, training, evaluation), 2026-12-13 (dataset analysis), 2026-12-17 (full extraction), 2026-12-20 (cross-validation, dataset statistics), 2026-12-21 (`--device`, benchmark, full FP32, edge-set ablation, depth tuning, trust-channel ablation), 2026-12-26 (GPU setup section, first pilot, fixed budget).
 
 ## Project in one paragraph
 
@@ -76,8 +78,7 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\`: `videos_datase
 - **`config.py`** holds the settled values:
   - Adam, lr 1e-3, weight decay 0;
   - CosineAnnealingLR with `T_max = epochs` = 100 and `eta_min` 0;
-  - 100 epochs;
-  - early stopping on validation loss with patience 10;
+  - a fixed budget of `epochs` (100 until the fixed-budget pilot sets it), **no early stopping** (`early_stopping_patience` None; see *Decision: fixed training budget*);
   - batch size 32, cross-entropy;
   - `spatial_dropout` 0.2 for both spatial cells (decided), `temporal_dropout` 0.1: Vaswani et al. (2017)'s base-model rate and PyTorch's default for `nn.TransformerEncoderLayer` (verify the paper's value, §5.4, before it reaches the thesis).
 
@@ -92,7 +93,7 @@ Data lives **outside the repo**, under `C:\Users\isabe\signapp\`: `videos_datase
   - `train(config, logger=None)` runs one configuration.
   - Each epoch it trains, then validates with `evaluate.evaluate`, so validation and test numbers come from the same code.
   - **Checkpoint:** the best validation accuracy, not the last epoch. Ties go to the lower validation loss, then to the earlier epoch.
-  - **Early stopping:** stop after 10 consecutive epochs without a strictly new validation-loss minimum.
+  - **Early stopping:** off by default, so every run trains all `epochs`. An integer `early_stopping_patience` turns it back on (stop after that many epochs without a strictly new validation-loss minimum).
   - It writes `best.pt`, `history.json` and `summary.json` to `runs/{experiment}/{fold}/{spatial}-{temporal}-{depth}-s{seed}/` (`runtime.run_dir`; depth as `N2-Ls1-Lt1`). Configuration, depth, seed and fold are in the path, so those runs cannot overwrite each other. Edge set and trust are not in the path, which is why each ablation needs its own `--experiment` (`main.py` enforces it).
   - `best.pt` contains the weights, config, epoch, validation metrics, class names, git commit and the training-time computational metrics.
 - **`evaluate.py`**:
@@ -181,7 +182,7 @@ Resulting versions: numpy 1.26.4 (down from 2.5.2), protobuf 4.25.9, jax 0.7.1. 
   - The forward pass takes `x: [N, T, V, C_in]` and `mask: [N, T]` (bool, True = real frame) and returns logits `[N, n_classes]`.
 - **Architecture settings** (in the top-level `config.py`): depth `n_blocks` 2, `L_spatial` 1, `L_temporal` 1 as defaults, replaced per arm by the depth tuning; identical for all arms: `C_in` 4, `V` 75, `hidden` 64, `n_heads` 4, 10 classes. So the model is spatial → temporal → spatial → temporal → pooling → linear head. **Modules never read `Config`**: only the entry points build objects from it.
 
-### Tests: `tests/`, 365 collected
+### Tests: `tests/`, 367 collected
 
 Run with `.venv/Scripts/python -m pytest -q` on this machine (about 1 minute). `uv run pytest -q` also works, but here it would first install the 2 GB CUDA torch from the lockfile; on the GPU computer use `uv run`. Files: `test_shapes`, `test_masking`, `test_pos_encoding`, `test_depth`, `test_bilstm`, `test_spatial`, `test_gat`, `test_trust_channel`, `test_data`, `test_train`, `test_evaluate`, `test_predictions`, `test_pipeline_notebook`, `test_folds`, `test_benchmark`, `test_dataset_stats`, `test_edge_ablation`, `test_tuning`, `test_trust_ablation`. Some execute notebook cells, so the notebook's own code is what gets tested. New tests were mutation-checked: the code was broken on purpose to confirm each test can fail.
 
@@ -242,7 +243,7 @@ Nothing in the literature or the budget fixes `n_blocks`, `L_spatial` and `L_tem
 - **Metric:** the best checkpoint's validation accuracy (`summary.json` `best_val_acc`), averaged over seeds within a fold, then mean and sample std over folds.
 - **Choice:** the highest mean. Every candidate within one std (over folds) of the best counts as tied, and the one with the **fewest parameters** wins (then the higher mean).
 - **Test signers are never used.** `--tuning` runs skip the test evaluation, and `evaluate.py` refuses `--split test` for a tuning checkpoint.
-- **Caveat for the thesis:** each fold's validation group serves both early stopping and the depth choice, so validation accuracy is slightly optimistic; test stays untouched.
+- **Caveat for the thesis:** each fold's validation group serves both checkpoint selection and the depth choice, so validation accuracy is slightly optimistic; test stays untouched.
 
 **Candidates: not decided yet**, because the pilot's run time decides the budget. Cost = candidates × 4 arms × 5 folds × seeds. Example: N ∈ {1, 2, 3} × `L_spatial` ∈ {1, 2}, `L_temporal` 1 = 6 candidates = 120 runs at one seed. Fix the list in this file before starting.
 
@@ -351,7 +352,7 @@ Padded frames are exactly 0 in all four channels. Trust is in [0, 1], with face 
 
 ## Decision: signer-group cross-validation (decided 2026-12-20)
 
-**Protocol.** The 26 signers are split into 5 disjoint groups. Fold *i* tests on group *i*, validates on group *(i + 1) mod 5*, and trains on the other three. Every signer is tested exactly once, and neither test nor validation signers are seen in training, so early stopping and checkpoint selection happen under the same unseen-signer condition the test measures. This replaces the random clip-level split (`"signer_independent": false` in `split_config.json`), which put every signer in train, val and test and so measured signer-dependent accuracy; that split remains available as `--fold fixed`, for pilots only.
+**Protocol.** The 26 signers are split into 5 disjoint groups. Fold *i* tests on group *i*, validates on group *(i + 1) mod 5*, and trains on the other three. Every signer is tested exactly once, and neither test nor validation signers are seen in training, so checkpoint selection happens under the same unseen-signer condition the test measures. This replaces the random clip-level split (`"signer_independent": false` in `split_config.json`), which put every signer in train, val and test and so measured signer-dependent accuracy; that split remains available as `--fold fixed`, for pilots only.
 
 **Why groups, not leave-one-signer-out.** Signers contributed very different amounts: most about 10 clips per sign, but P_30 and P_31 about one (10 and 9 clips), P_02 four per sign (40), P_23 one for six of the signs (46). Testing on one of them alone would give an accuracy from 9 or 10 clips.
 
@@ -442,6 +443,18 @@ Settings, as deployed: deterministic algorithms off, `cudnn.benchmark` off, stri
 
 In torch 2.14, `torch.backends.cudnn.conv.fp32_precision` and `torch.backends.cudnn.rnn.fp32_precision` default to `"tf32"` while matmuls default to full FP32, so on the RTX GPU the Transformer arm's `Conv1d` and the BiLSTM would have trained at lower precision than the GCN/GAT products. `runtime.use_strict_fp32()` sets all three to `"ieee"`; training, evaluation and the benchmark all call it, and each run logs the settings (`fp32_matmul`, `fp32_cudnn_conv`, `fp32_cudnn_rnn`). Cost: somewhat slower GPU training.
 
+## Decision: fixed training budget, no early stopping (2026-12-26)
+
+**What the first pilot showed.** gcn-transformer, fold 0, 100 epochs, early stopping with patience 10: best validation accuracy 87.1% at epoch 20, stopped at epoch 30. The cosine schedule was laid out over 100 epochs, so at the stop the learning rate was still 81% of its starting value: the low-rate phase, where the weights settle, never happened.
+
+**Why that is a problem:**
+- The schedule depended on *when* early stopping fired. A run stopping at epoch 25 trained at about 85% of the starting rate; one stopping at 60 got down to about 35%. Arms and depth candidates that converge at different speeds would have trained under different effective schedules, which confounds both the main comparison and the depth tuning.
+- Describing it as "cosine annealing over 100 epochs" would be misleading, since no run got near 100.
+
+**Decision:** every run trains a fixed number of epochs (`Config.epochs`), with the cosine schedule laid out over exactly that budget, and early stopping off. The checkpoint is still the epoch with the best validation accuracy, which is what guards against the overfitting the pilot showed (training accuracy 99.5%, validation loss rising after epoch 20). Every arm and every depth candidate now trains under the identical schedule. Cost: every run goes the full length, affordable at about 4 s per epoch.
+
+**Still to set:** the number of epochs, from the fixed-budget pilot (*Pilot run*, step 4). Write it into `Config.epochs` and commit before the depth tuning. `main.py --epochs` exists for pilots only; the main grid and tuning refuse it, so all real runs share one budget.
+
 ## Decision: spatial dropout 0.2
 
 **Decided 2026-12-10 by the user,** matching the one sign-language-recognition precedent.
@@ -478,7 +491,7 @@ Decisions recorded there:
 - **Spatial dropout touches the trust channel.** At p = 0.2, during training about a fifth of trust values are zeroed, which the model may read as "landmark absent". The remaining values are scaled by 1/(1 − p) = 1.25, so during training trust also leaves [0, 1] (a detected face or hand reads 1.25). Coordinates zeroed by dropout look like the zero-means-missing convention too. This interaction is known and accepted.
 - **Capacity differs between temporal arms.** At the same width, the Transformer arm has about 3× the BiLSTM arm's temporal parameters (149k vs 50k).
 - **Arms differ in depth after tuning.** Each arm runs at its own tuned depth, so the main comparison is "each module at its tuned depth", not "the same model with one module swapped". The tuning table (`tuning/depth_tuning.csv`, every arm at every depth) shows how much depth alone moves accuracy and should go in the thesis.
-- **Validation is used twice.** Each fold's validation signers serve early stopping and the depth choice, so the reported validation accuracies are slightly optimistic. Test signers are untouched by both.
+- **Validation is used twice.** Each fold's validation signers serve checkpoint selection and the depth choice, so the reported validation accuracies are slightly optimistic. Test signers are untouched by both.
 - **The no-trust ablation does not hide detection completely.** Undetected landmarks are still 0 in x, y, z, so the model can still infer "missing". What it loses is the graded pose visibility and the explicit face and hand detection flags.
 - **Regularisation differs between temporal arms.** The Transformer cell has dropout inside; a one-layer BiLSTM has none.
 - **Activations differ between spatial arms.** GCN uses ReLU, GAT uses ELU, each following its paper.
@@ -549,7 +562,9 @@ Set up 2026-12-15. All training runs on the GPU computer: the extraction compute
 
 ## Pilot run (before the depth tuning)
 
-The pilot comes first on the GPU computer, after setup steps 1–9. It checks that training works on CUDA and measures how long a run takes. That time decides the depth candidates and the number of seeds. Pilot runs go under `--experiment pilot`, so they never mix with real runs.
+The pilot comes first on the GPU computer, after setup steps 1–9. It checks that training works on CUDA, measures how long an epoch takes for each arm, and sets the epoch budget. Those decide the depth candidates and the number of seeds. Pilot runs go under their own `--experiment` names, so they never mix with real runs.
+
+**Done so far (2026-12-26):** step 1 on gcn-transformer, under the old setup (100 epochs, early stopping with patience 10). It ran on the GPU with deterministic mode, first-epoch training loss 2.28, best validation accuracy 87.1% at epoch 20, stopped at epoch 30, 4.2 s per epoch, peak GPU memory 5.7 GB. That run led to *Decision: fixed training budget*. Step 2 (the other arms) was running under the old setup; its time per epoch and memory stay valid, only its run length does not.
 
 **Always use `--no-test` for the pilot.** The pilot uses fold 0, and its results feed decisions (candidates, seeds). Without `--no-test`, each run would score fold 0's test signers, and those numbers would then influence the setup.
 
@@ -573,12 +588,19 @@ The two GPUs can split the arms (add `--device cuda:0` / `cuda:1` and run them i
 ```powershell
 Get-ChildItem runs\pilot\0\*\summary.json | ForEach-Object { Get-Content $_ | ConvertFrom-Json } | Select-Object spatial, temporal, epochs_run, stopped_early, mean_epoch_time_s, peak_gpu_memory_mb, best_val_acc, best_epoch | Format-Table
 ```
-- **Run time** = `epochs_run` × `mean_epoch_time_s`. Runs stop early at different epochs, so treat one run as a rough guide. A run that went all 100 epochs is the worst case.
+- **Run time** under the fixed budget = `Config.epochs` × `mean_epoch_time_s`. The time per epoch from the old-setup runs is still valid; their `epochs_run` is not, since they stopped early.
 - **Deeper models take longer.** Time grows roughly with the number of layers, so a 3-block model costs about 1.5× this 2-block one. Use that to estimate the larger candidates.
-- `peak_gpu_memory_mb` shows whether memory is a constraint (it shouldn't be at this size).
+- `peak_gpu_memory_mb` shows whether memory is a constraint. gcn-transformer used 5.7 GB, almost all of it attention (every joint over every frame); deeper Transformer candidates use more, so check that the largest fits on the card.
 - `best_val_acc` here is only a sanity check, not a result: it uses N2-Ls1-Lt1 on one fold.
 
-**Step 4: size the experiment.** With *t* the average run time per arm in hours, *C* depth candidates, *S* seeds and *G* GPUs:
+**Step 4: choose the epoch budget** (fixed budget, no early stopping). Train gcn-transformer at two budgets, each under its own experiment name, because the run folder does not encode the budget and a second run would overwrite the first:
+```powershell
+uv run python main.py --spatial gcn --temporal transformer --seed 0 --fold 0 --experiment pilot-e50 --depth N2-Ls1-Lt1 --epochs 50 --no-test
+uv run python main.py --spatial gcn --temporal transformer --seed 0 --fold 0 --experiment pilot-e100 --depth N2-Ls1-Lt1 --epochs 100 --no-test
+```
+About 3.5 and 7 minutes. Compare `best_val_acc` and `best_epoch`, and the validation curves in wandb. If 100 epochs is not clearly better than 50, take the shorter budget, since every run pays for it. If time allows, repeat for one BiLSTM arm, which may converge at a different speed. Then set `Config.epochs` in `config.py` and commit before the depth tuning.
+
+**Step 5: size the experiment.** With *t* the average run time per arm in hours, *C* depth candidates, *S* seeds and *G* GPUs:
 
 | Stage | Runs |
 |---|---|
@@ -587,7 +609,7 @@ Get-ChildItem runs\pilot\0\*\summary.json | ForEach-Object { Get-Content $_ | Co
 | Trust ablation | 20 *S* |
 | Edge ablation (5 edge sets) | 100 *S* on all arms, or 50 *S* on 2 arms |
 
-Total hours ≈ (total runs × *t*) / *G*. Example: *t* = 0.5 h, *C* = 6, *S* = 3 → 120 + 60 + 60 + 300 = 540 runs ≈ 135 hours on 2 GPUs.
+Total hours ≈ (total runs × *t*) / *G*, with *t* = `Config.epochs` × time per epoch. Example at 50 epochs × 4.2 s ≈ 3.5 min per run, *C* = 16, *S* = 5: 320 + 100 + 100 + 500 = 1,020 runs ≈ 60 hours on 1 GPU, 30 on 2 (BiLSTM arms may be slower; use their measured time per epoch).
 
 Then **write the depth candidates and the number of seeds into this file** (*Depth tuning* and *3. Next steps*) and commit, before any tuning run starts. That keeps the choice fixed in advance.
 
@@ -595,11 +617,11 @@ Then **write the depth candidates and the number of seeds into this file** (*Dep
 
 ## 3. Next steps, in order
 
-Done: full extraction (2026-12-17), `data.py`, training and evaluation, per-clip predictions, signer-group cross-validation, dataset statistics, `--device`, the cost benchmark, full FP32, edge-set ablation wiring, depth-tuning wiring, trust-channel ablation wiring.
+Done: first pilot (2026-12-26), fixed training budget (2026-12-26), full extraction (2026-12-17), `data.py`, training and evaluation, per-clip predictions, signer-group cross-validation, dataset statistics, `--device`, the cost benchmark, full FP32, edge-set ablation wiring, depth-tuning wiring, trust-channel ablation wiring.
 
 1. **Set up the GPU computer** (steps 1–9 of *Setup on the GPU computer*), including copying the four files from `split_dataset`.
-2. **Pilot run:** see *Pilot run (before the depth tuning)*: one run to check CUDA, determinism and the first loss, then the other three arms for their timings, all with `--experiment pilot --no-test`.
-3. **Decide the depth candidates and the number of seeds** from the pilot's timings (step 4 of the pilot section), and write them into this file before any tuning run. Optionally, first add and run the overfit-one-batch check (not built yet).
+2. **Pilot run:** see *Pilot run (before the depth tuning)*. Step 1 is done; finish the other arms' time per epoch (step 2), then choose the epoch budget (step 4) and set `Config.epochs`.
+3. **Decide the depth candidates and the number of seeds** from the pilot's timings (step 5 of the pilot section), and write them into this file before any tuning run. Optionally, first add and run the overfit-one-batch check (not built yet).
 4. **Depth tuning:** run the candidates from step 3 (the rule is already fixed), then `tuning.py`, and commit `tuning/`.
 5. **Cost benchmark** (step 12), at the chosen depths, with nothing else running, then commit `benchmarks/`.
 6. **Main grid:** {GCN, GAT} × {Transformer, BiLSTM} × 5 folds × S seeds, with `--experiment main-grid`, each arm at its chosen depth (automatic). Two GPUs can share it (`--device cuda:0` / `cuda:1`).

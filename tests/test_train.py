@@ -8,6 +8,7 @@ by a scripted one; training itself still runs for real.
 """
 
 import dataclasses
+import math
 
 import pytest
 import torch
@@ -162,10 +163,37 @@ def test_early_stopping_fires_at_the_right_epoch(dataset_dir, tmp_path, monkeypa
     monkeypatch.setattr(train_module, "evaluate",
                         lambda *a: (calls.append(1), fake(*a))[1])
 
-    result = train(make_config(dataset_dir, tmp_path, epochs=100), logger=RecordingLogger())
+    result = train(make_config(dataset_dir, tmp_path, epochs=100, early_stopping_patience=10),
+                   logger=RecordingLogger())
 
     assert result["stopped_early"] is True
     assert result["epochs_run"] == result["stopped_epoch"] == 13 == len(calls)
+
+
+def test_by_default_every_run_trains_the_full_budget(dataset_dir, tmp_path, monkeypatch):
+    """Early stopping is off by default (decided 2026-12-26): the same curve
+    that stops at epoch 13 with patience 10 runs all 20 epochs, the schedule
+    reaches lr_min at the last one, and the checkpoint is still the best
+    validation epoch."""
+    losses = [1.0, 0.9, 0.8, 0.85, 0.8] + [0.95] * 15
+    accs = [0.2, 0.4, 0.9, 0.5, 0.6] + [0.5] * 15                  # best accuracy at epoch 3
+    calls = []
+    fake = scripted_validation(list(zip(losses, accs)))
+    monkeypatch.setattr(train_module, "evaluate", lambda *a: (calls.append(1), fake(*a))[1])
+    logger = RecordingLogger()
+
+    result = train(make_config(dataset_dir, tmp_path, epochs=20), logger=logger)
+
+    assert Config().early_stopping_patience is None
+    assert result["stopped_early"] is False
+    assert result["epochs_run"] == 20 == len(calls)
+    assert result["best_epoch"] == 3
+    # Epoch e trains at lr * (1 + cos(pi * (e - 1) / 20)) / 2: the last epoch at
+    # 0.6% of lr, and the schedule reaches lr_min = 0 as the budget ends.
+    last = 1e-3 * (1 + math.cos(math.pi * 19 / 20)) / 2
+    assert result["lr_last_epoch"] == pytest.approx(last, rel=1e-5)
+    lrs = [m["lr"] for _, m in logger.logs]
+    assert lrs[0] == pytest.approx(1e-3) and all(a > b for a, b in zip(lrs, lrs[1:]))
 
 
 def test_early_stopping_counter():
@@ -228,7 +256,7 @@ def fingerprint(run):
                       run.criterion.label_smoothing, run.criterion.weight),
         "train_loader": loader(run.train_loader),
         "val_loader": loader(run.val_loader),
-        "early_stopping": run.early_stopping.patience,
+        "early_stopping": None if run.early_stopping is None else run.early_stopping.patience,
         # Spatial dropout must match across all four arms. Temporal dropout is
         # compared per temporal cell type in test_spatial_cells_read_dropout_from_config:
         # a one-layer BiLSTM has no dropout module at all, by construction.
@@ -254,7 +282,7 @@ def test_hyperparameters_identical_across_configurations(dataset_dir):
     assert first["scheduler"][:3] == ("CosineAnnealingLR", 100, 0.0)
     assert first["criterion"][0] == "CrossEntropyLoss"
     assert first["train_loader"][:4] == (32, False, 0, "RandomSampler")
-    assert first["early_stopping"] == 10
+    assert first["early_stopping"] is None
     assert first["spatial_dropout"] == [0.2]
 
 
@@ -311,7 +339,7 @@ def test_only_the_arms_differ_between_configurations():
 def test_default_config_is_the_settled_table():
     c = Config()
     assert (c.optimizer, c.lr, c.scheduler, c.epochs, c.early_stopping_patience,
-            c.batch_size, c.loss) == ("adam", 1e-3, "cosine", 100, 10, 32, "cross_entropy")
+            c.batch_size, c.loss) == ("adam", 1e-3, "cosine", 100, None, 32, "cross_entropy")
 
 
 def test_rejects_a_class_count_that_disagrees_with_the_data(dataset_dir, tmp_path):
@@ -420,3 +448,35 @@ def test_training_runs_and_records_strict_fp32(dataset_dir, tmp_path):
     finally:
         (backends.cuda.matmul.fp32_precision, backends.cudnn.conv.fp32_precision,
          backends.cudnn.rnn.fp32_precision) = saved
+
+
+# --- pilot budget ---------------------------------------------------------------------
+
+
+def test_main_epochs_is_for_pilots_only(monkeypatch, chosen_depths, capsys):
+    import main as main_module
+
+    seen = {}
+
+    def fake_train(config):
+        seen["config"] = config
+        return {"best_val_acc": 0.0, "best_epoch": 1, "epochs_run": 1, "stopped_early": False,
+                "checkpoint": "x"}
+
+    monkeypatch.setattr(main_module, "train", fake_train)
+    main_module.main(["--epochs", "50", "--experiment", "pilot-e50", "--depth", "N2-Ls1-Lt1",
+                      "--no-test", "--wandb-mode", "disabled"])
+    assert seen["config"].epochs == 50 and seen["config"].t_max == 50
+    main_module.main(["--experiment", "pilot", "--depth", "N2-Ls1-Lt1", "--no-test"])
+    assert seen["config"].epochs == Config.epochs
+
+    monkeypatch.setattr(main_module, "train", lambda config: pytest.fail("must not train"))
+    for argv, message in [
+        (["--epochs", "50", "--no-test"], "--epochs is for pilots"),
+        (["--epochs", "50", "--tuning", "--fold", "0", "--depth", "N2-Ls1-Lt1",
+          "--experiment", "t"], "--epochs is for pilots"),
+        (["--epochs", "0", "--experiment", "p", "--depth", "N2-Ls1-Lt1"], "at least 1"),
+    ]:
+        with pytest.raises(SystemExit):
+            main_module.main(argv)
+        assert message in capsys.readouterr().err

@@ -77,6 +77,11 @@ def main(argv=None):
     parser.add_argument("--edges", default="all",
                         help="semantic edge groups on top of the bone edges: 'all' (default), "
                              f"'bone', or a comma-separated subset of {', '.join(EDGE_GROUPS)}")
+    parser.add_argument("--epochs", type=int, default=None,
+                        help="training budget for a pilot only (default: Config.epochs); "
+                             "refused for the main grid and for tuning, which use Config.epochs. "
+                             "The run folder does not encode it: give each budget its own "
+                             "--experiment")
     parser.add_argument("--no-trust", action="store_true",
                         help="trust-channel ablation: drop channel 3 and train on x, y, z only")
     parser.add_argument("--depth", default="chosen",
@@ -103,6 +108,13 @@ def main(argv=None):
                      f"(not '{Config.experiment}'), or its runs would share the main grid's "
                      "run directories")
 
+    if args.epochs is not None:
+        if args.experiment == Config.experiment or args.tuning:
+            parser.error("--epochs is for pilots: the main grid and tuning train for "
+                         "Config.epochs, so every run gets the same budget and schedule")
+        if args.epochs < 1:
+            parser.error("--epochs must be at least 1")
+    budget = {} if args.epochs is None else {"epochs": args.epochs}
     if args.no_trust and args.experiment == Config.experiment:
         parser.error(f"--no-trust is an ablation: give it its own --experiment (not "
                      f"'{Config.experiment}'), or its runs would share the main grid's run directories")
@@ -137,7 +149,7 @@ def main(argv=None):
                     fold=args.fold, folds_file=args.folds_file,
                     dataset_dir=args.dataset_dir, output_dir=args.output_dir,
                     experiment=args.experiment, wandb_mode=args.wandb_mode,
-                    device=args.device, tuning=args.tuning, **depth, **edges, **trust)
+                    device=args.device, tuning=args.tuning, **depth, **edges, **trust, **budget)
     result = train(config)
     print(f"{config.run_name} (fold {config.fold}, edges {config.edge_set}, trust {'on' if config.trust_channel else 'off'}): best val acc {result['best_val_acc']:.3f} at epoch "
           f"{result['best_epoch']}; ran {result['epochs_run']} epochs"
