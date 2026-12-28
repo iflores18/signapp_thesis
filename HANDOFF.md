@@ -1,16 +1,16 @@
 # signapp — status report and handoff
 
-**Current status (2026-12-26, branch `test/audit-gaps`, not merged into `main`).** Everything needed for the thesis experiments is built and tested (367 tests pass):
+**Current status (2026-12-27, branch `test/audit-gaps`, not merged into `main`).** Everything needed for the thesis experiments is built and tested (367 tests pass):
 - the full dataset is extracted (2,263 clips, 26 signers);
 - the evaluation protocol is decided and implemented (signer-group cross-validation, 5 folds);
 - training and evaluation write per-clip predictions;
 - a separate benchmark measures inference cost;
 - the depth is tuned per arm on validation data under a rule fixed in advance;
 - both ablations, the edge set and the trust channel, are wired;
-- **the first pilot ran on the GPU** (2026-12-26, see *Pilot run*): CUDA and deterministic mode work, about 4.2 s per epoch;
+- **the pilot ran all four arms on the GPU** (2026-12-26, see *Pilot run*): CUDA and deterministic mode work, 3.6–5.2 s per epoch, peak memory up to 10.7 GB (gat-transformer);
 - **training now uses a fixed budget without early stopping** (decided 2026-12-26, see *Decision: fixed training budget*).
 
-**Still to decide, in this order:** the epoch budget (from a fixed-budget pilot), then the depth candidates and the number of seeds. **No thesis run has happened yet**: training is meant for the Windows GPU computer (RTX 50-series), following *Setup on the GPU computer* (just before *Pilot run*). This machine's CPU needs about 42 minutes per epoch.
+**Still to decide, in this order:** the GPU memory limit on the depth candidates (one-epoch memory test), the epoch budget (fixed-budget pilot), then the depth candidates and the number of seeds. **No thesis run has happened yet**: training is meant for the Windows GPU computer (RTX 50-series), following *Setup on the GPU computer* (just before *Pilot run*). This machine's CPU needs about 42 minutes per epoch.
 
 History: written against `89d26f2` (2026-10-17); updated 2026-12-09 (test audit, §7 retired), 2026-12-10 (`data.py`, training, evaluation), 2026-12-13 (dataset analysis), 2026-12-17 (full extraction), 2026-12-20 (cross-validation, dataset statistics), 2026-12-21 (`--device`, benchmark, full FP32, edge-set ablation, depth tuning, trust-channel ablation), 2026-12-26 (GPU setup section, first pilot, fixed budget).
 
@@ -564,7 +564,21 @@ Set up 2026-12-15. All training runs on the GPU computer: the extraction compute
 
 The pilot comes first on the GPU computer, after setup steps 1–9. It checks that training works on CUDA, measures how long an epoch takes for each arm, and sets the epoch budget. Those decide the depth candidates and the number of seeds. Pilot runs go under their own `--experiment` names, so they never mix with real runs.
 
-**Done so far (2026-12-26):** step 1 on gcn-transformer, under the old setup (100 epochs, early stopping with patience 10). It ran on the GPU with deterministic mode, first-epoch training loss 2.28, best validation accuracy 87.1% at epoch 20, stopped at epoch 30, 4.2 s per epoch, peak GPU memory 5.7 GB. That run led to *Decision: fixed training budget*. Step 2 (the other arms) was running under the old setup; its time per epoch and memory stay valid, only its run length does not.
+**Done so far (2026-12-26): steps 1–3, all four arms**, under the old setup (100 epochs, early stopping with patience 10), fold 0, seed 0, depth N2-Ls1-Lt1, `--no-test`. Step 1 ran on the GPU with deterministic mode and a first-epoch training loss of 2.28 (expected about 2.30). The gcn-transformer run led to *Decision: fixed training budget*.
+
+| Arm | Epochs run | Best epoch | Time per epoch | Peak GPU memory | Best val acc |
+|---|---|---|---|---|---|
+| gcn-transformer | 30 | 20 | 4.18 s | 5.7 GB | 87.1% |
+| gcn-bilstm | 34 | 24 | 3.62 s | 2.0 GB | 90.0% |
+| gat-transformer | 41 | 37 | 5.24 s | 10.7 GB | 84.1% |
+| gat-bilstm | 47 | 37 | 4.99 s | 7.4 GB | 91.4% |
+
+What carries over to the fixed budget, and what doesn't:
+- **Time per epoch and memory are valid:** they don't depend on the schedule. The BiLSTM is not slower than the Transformer (cuDNN's LSTM kernel is fast). At about 4.5 s per epoch, a run costs about 3.75 min at 50 epochs and 7.5 min at 100.
+- **Run length is not valid:** the runs stopped early at different epochs.
+- **The accuracies are a sanity check, not a result.** One fold, one seed, the default depth, and each run stopped at a different point of the old schedule (the very confound the fixed budget removes). They show that every arm learns well above chance (10%) on unseen signers, nothing more. Do not use them to compare arms or to shape the tuning.
+- **The slowest arm to converge was gat-bilstm** (best at epoch 37 of 47). The epoch budget must suit the slowest arm, which is why step 4 includes it.
+- **Memory, not time, is the limit:** gat-transformer peaked at 10.7 GB at the default depth. Both GAT attention (75 × 75 per head, per frame) and Transformer attention (every frame against every frame) grow with depth, so step 3b checks the largest candidate before the grid is fixed.
 
 **Always use `--no-test` for the pilot.** The pilot uses fold 0, and its results feed decisions (candidates, seeds). Without `--no-test`, each run would score fold 0's test signers, and those numbers would then influence the setup.
 
@@ -590,15 +604,24 @@ Get-ChildItem runs\pilot\0\*\summary.json | ForEach-Object { Get-Content $_ | Co
 ```
 - **Run time** under the fixed budget = `Config.epochs` × `mean_epoch_time_s`. The time per epoch from the old-setup runs is still valid; their `epochs_run` is not, since they stopped early.
 - **Deeper models take longer.** Time grows roughly with the number of layers, so a 3-block model costs about 1.5× this 2-block one. Use that to estimate the larger candidates.
-- `peak_gpu_memory_mb` shows whether memory is a constraint. gcn-transformer used 5.7 GB, almost all of it attention (every joint over every frame); deeper Transformer candidates use more, so check that the largest fits on the card.
+- `peak_gpu_memory_mb` shows whether memory is a constraint (see step 3b).
 - `best_val_acc` here is only a sanity check, not a result: it uses N2-Ls1-Lt1 on one fold.
 
-**Step 4: choose the epoch budget** (fixed budget, no early stopping). Train gcn-transformer at two budgets, each under its own experiment name, because the run folder does not encode the budget and a second run would overwrite the first:
+**Step 3b: check that the largest depth candidate fits in GPU memory.** First the card's memory:
 ```powershell
-uv run python main.py --spatial gcn --temporal transformer --seed 0 --fold 0 --experiment pilot-e50 --depth N2-Ls1-Lt1 --epochs 50 --no-test
-uv run python main.py --spatial gcn --temporal transformer --seed 0 --fold 0 --experiment pilot-e100 --depth N2-Ls1-Lt1 --epochs 100 --no-test
+nvidia-smi --query-gpu=name,memory.total --format=csv
 ```
-About 3.5 and 7 minutes. Compare `best_val_acc` and `best_epoch`, and the validation curves in wandb. If 100 epochs is not clearly better than 50, take the shorter budget, since every run pays for it. If time allows, repeat for one BiLSTM arm, which may converge at a different speed. Then set `Config.epochs` in `config.py` and commit before the depth tuning.
+Then the largest candidate under consideration, for one epoch, on gat-transformer (the most memory-hungry arm). One epoch is enough: every epoch passes through the longest clips, where memory peaks.
+```powershell
+uv run python main.py --spatial gat --temporal transformer --seed 0 --fold 0 --experiment pilot-mem --depth N4-Ls2-Lt2 --epochs 1 --no-test
+```
+Read `peak_gpu_memory_mb` in its `summary.json`. If it runs out of memory, or leaves little headroom, try the next smaller depth the same way; the largest one that fits caps the candidate grid. A candidate must fit for every arm, or the arms would be tuned over different grids.
+
+**Step 4: choose the epoch budget** (fixed budget, no early stopping). Train two arms at two budgets: gcn-transformer, and gat-bilstm, the slowest to converge in the pilot. Each budget gets its own experiment name, because the run folder does not encode the budget and a second run would overwrite the first:
+```powershell
+foreach ($e in 50, 100) { foreach ($a in @("gcn transformer", "gat bilstm")) { $s, $t = $a.Split(" "); uv run python main.py --spatial $s --temporal $t --seed 0 --fold 0 --experiment "pilot-e$e" --depth N2-Ls1-Lt1 --epochs $e --no-test } }
+```
+Four runs, about 25 minutes. Compare `best_val_acc` and `best_epoch`, and the validation curves in wandb. If 100 epochs is not clearly better than 50 for either arm, take the shorter budget, since every run pays for it. Then set `Config.epochs` in `config.py` and commit before the depth tuning.
 
 **Step 5: size the experiment.** With *t* the average run time per arm in hours, *C* depth candidates, *S* seeds and *G* GPUs:
 
@@ -609,7 +632,7 @@ About 3.5 and 7 minutes. Compare `best_val_acc` and `best_epoch`, and the valida
 | Trust ablation | 20 *S* |
 | Edge ablation (5 edge sets) | 100 *S* on all arms, or 50 *S* on 2 arms |
 
-Total hours ≈ (total runs × *t*) / *G*, with *t* = `Config.epochs` × time per epoch. Example at 50 epochs × 4.2 s ≈ 3.5 min per run, *C* = 16, *S* = 5: 320 + 100 + 100 + 500 = 1,020 runs ≈ 60 hours on 1 GPU, 30 on 2 (BiLSTM arms may be slower; use their measured time per epoch).
+Total hours ≈ (total runs × *t*) / *G*, with *t* = `Config.epochs` × time per epoch. Example at the pilot's average of 4.5 s per epoch, *C* = 16, *S* = 5: 320 + 100 + 100 + 500 = 1,020 runs ≈ 64 hours on 1 GPU and 32 on 2 at 50 epochs, or 128 and 64 at 100. Deeper candidates cost more per epoch, so the tuning part will run somewhat longer than this.
 
 Then **write the depth candidates and the number of seeds into this file** (*Depth tuning* and *3. Next steps*) and commit, before any tuning run starts. That keeps the choice fixed in advance.
 
@@ -620,7 +643,7 @@ Then **write the depth candidates and the number of seeds into this file** (*Dep
 Done: first pilot (2026-12-26), fixed training budget (2026-12-26), full extraction (2026-12-17), `data.py`, training and evaluation, per-clip predictions, signer-group cross-validation, dataset statistics, `--device`, the cost benchmark, full FP32, edge-set ablation wiring, depth-tuning wiring, trust-channel ablation wiring.
 
 1. **Set up the GPU computer** (steps 1–9 of *Setup on the GPU computer*), including copying the four files from `split_dataset`.
-2. **Pilot run:** see *Pilot run (before the depth tuning)*. Step 1 is done; finish the other arms' time per epoch (step 2), then choose the epoch budget (step 4) and set `Config.epochs`.
+2. **Pilot run:** see *Pilot run (before the depth tuning)*. Steps 1–3 are done (all four arms). Remaining: the memory check for the largest candidate (step 3b) and the epoch budget (step 4), then set `Config.epochs`.
 3. **Decide the depth candidates and the number of seeds** from the pilot's timings (step 5 of the pilot section), and write them into this file before any tuning run. Optionally, first add and run the overfit-one-batch check (not built yet).
 4. **Depth tuning:** run the candidates from step 3 (the rule is already fixed), then `tuning.py`, and commit `tuning/`.
 5. **Cost benchmark** (step 12), at the chosen depths, with nothing else running, then commit `benchmarks/`.
