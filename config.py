@@ -40,8 +40,9 @@ class Config:
     lr_min: float = 0.0             # eta_min of the cosine schedule
     # Fixed budget (decided 2026-12-26): every run trains all `epochs`, so every
     # arm and depth gets the identical schedule, decayed to lr_min at the end.
-    # The checkpoint is still the best validation epoch (train.py). The value
-    # is to be set from the fixed-budget pilot (HANDOFF.md, "Pilot run").
+    # The checkpoint is still the best validation epoch (train.py). 100 was set
+    # from the fixed-budget pilot (2026-12-28, HANDOFF.md "Pilot run", step 4):
+    # gat-bilstm peaked at epoch 47 of 50 but at 61 of 100.
     epochs: int = 100
     # Early stopping is off (None). The pilot showed why: with patience 10 runs
     # stopped near epoch 30 of 100, so the cosine schedule never got below 81%

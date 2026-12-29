@@ -1,6 +1,6 @@
 # signapp — status report and handoff
 
-**Current status (2026-12-27, branch `test/audit-gaps`, not merged into `main`).** Everything needed for the thesis experiments is built and tested (367 tests pass):
+**Current status (2026-12-28, branch `test/audit-gaps`, not merged into `main`).** Everything needed for the thesis experiments is built and tested (367 tests pass):
 - the full dataset is extracted (2,263 clips, 26 signers);
 - the evaluation protocol is decided and implemented (signer-group cross-validation, 5 folds);
 - training and evaluation write per-clip predictions;
@@ -8,11 +8,12 @@
 - the depth is tuned per arm on validation data under a rule fixed in advance;
 - both ablations, the edge set and the trust channel, are wired;
 - **the pilot ran all four arms on the GPU** (2026-12-26, see *Pilot run*): CUDA and deterministic mode work, 3.6–5.2 s per epoch, peak memory up to 10.7 GB (gat-transformer);
-- **training now uses a fixed budget without early stopping** (decided 2026-12-26, see *Decision: fixed training budget*).
+- **training now uses a fixed budget without early stopping** (decided 2026-12-26, see *Decision: fixed training budget*), **100 epochs** (set 2026-12-28 from the budget pilot);
+- **memory caps the depth candidates** (2026-12-28): N4-Ls2-Lt2 needs 42.4 GB on gat-transformer, more than the RTX 5090's 32.6 GB, so candidates are limited to N × `L_spatial` ≤ 4 (see *Pilot run*, step 3b).
 
-**Still to decide, in this order:** the GPU memory limit on the depth candidates (one-epoch memory test), the epoch budget (fixed-budget pilot), then the depth candidates and the number of seeds. **No thesis run has happened yet**: training is meant for the Windows GPU computer (RTX 50-series), following *Setup on the GPU computer* (just before *Pilot run*). This machine's CPU needs about 42 minutes per epoch.
+**Still to decide:** the depth candidates (within the memory cap) and the number of seeds. **Still to do on the GPU computer:** turn off the driver's system-memory fallback (*Setup on the GPU computer*, step 2b) and confirm it with the step 3b command. **No thesis run has happened yet**: training is meant for the Windows GPU computer (RTX 50-series), following *Setup on the GPU computer* (just before *Pilot run*). This machine's CPU needs about 42 minutes per epoch.
 
-History: written against `89d26f2` (2026-10-17); updated 2026-12-09 (test audit, §7 retired), 2026-12-10 (`data.py`, training, evaluation), 2026-12-13 (dataset analysis), 2026-12-17 (full extraction), 2026-12-20 (cross-validation, dataset statistics), 2026-12-21 (`--device`, benchmark, full FP32, edge-set ablation, depth tuning, trust-channel ablation), 2026-12-26 (GPU setup section, first pilot, fixed budget).
+History: written against `89d26f2` (2026-10-17); updated 2026-12-09 (test audit, §7 retired), 2026-12-10 (`data.py`, training, evaluation), 2026-12-13 (dataset analysis), 2026-12-17 (full extraction), 2026-12-20 (cross-validation, dataset statistics), 2026-12-21 (`--device`, benchmark, full FP32, edge-set ablation, depth tuning, trust-channel ablation), 2026-12-26 (GPU setup section, first pilot, fixed budget), 2026-12-28 (memory check, epoch budget set to 100, sysmem fallback).
 
 ## Project in one paragraph
 
@@ -245,7 +246,7 @@ Nothing in the literature or the budget fixes `n_blocks`, `L_spatial` and `L_tem
 - **Test signers are never used.** `--tuning` runs skip the test evaluation, and `evaluate.py` refuses `--split test` for a tuning checkpoint.
 - **Caveat for the thesis:** each fold's validation group serves both checkpoint selection and the depth choice, so validation accuracy is slightly optimistic; test stays untouched.
 
-**Candidates: not decided yet**, because the pilot's run time decides the budget. Cost = candidates × 4 arms × 5 folds × seeds. Example: N ∈ {1, 2, 3} × `L_spatial` ∈ {1, 2}, `L_temporal` 1 = 6 candidates = 120 runs at one seed. Fix the list in this file before starting.
+**Candidates: not decided yet.** **Memory cap (2026-12-28):** every candidate must have N × `L_spatial` ≤ 4, so that it fits on either GPU, the RTX 5090 included (*Pilot run*, step 3b). Cost = candidates × 4 arms × 5 folds × seeds. Example: N ∈ {1, 2, 3} × `L_spatial` ∈ {1, 2}, `L_temporal` 1 = 6 candidates = 120 runs at one seed. Fix the list in this file before starting.
 
 **Commands:**
 ```powershell
@@ -453,7 +454,7 @@ In torch 2.14, `torch.backends.cudnn.conv.fp32_precision` and `torch.backends.cu
 
 **Decision:** every run trains a fixed number of epochs (`Config.epochs`), with the cosine schedule laid out over exactly that budget, and early stopping off. The checkpoint is still the epoch with the best validation accuracy, which is what guards against the overfitting the pilot showed (training accuracy 99.5%, validation loss rising after epoch 20). Every arm and every depth candidate now trains under the identical schedule. Cost: every run goes the full length, affordable at about 4 s per epoch.
 
-**Still to set:** the number of epochs, from the fixed-budget pilot (*Pilot run*, step 4). Write it into `Config.epochs` and commit before the depth tuning. `main.py --epochs` exists for pilots only; the main grid and tuning refuse it, so all real runs share one budget.
+**Budget: 100 epochs** (`Config.epochs`, set 2026-12-28 from *Pilot run*, step 4). At 50 epochs gat-bilstm peaked at epoch 47, almost at the end; at 100 it peaked at 61 and then went 39 epochs without improving. `main.py --epochs` exists for pilots only; the main grid and tuning refuse it, so all real runs share one budget.
 
 ## Decision: spatial dropout 0.2
 
@@ -497,7 +498,7 @@ Decisions recorded there:
 - **Activations differ between spatial arms.** GCN uses ReLU, GAT uses ELU, each following its paper.
 - **No on-device latency.** The target is phones, but cost is measured on a desktop GPU, a desktop CPU at fixed thread counts, and as FLOPs. Only a phone run after export to a mobile runtime would give true on-device latency.
 - **Time and memory depend on the hardware.** Compare arms only on the same GPU model. The per-run inference latency in `eval_test.json` is measured on each fold's own test clips, whose lengths differ by fold; use `benchmark.py` for the cost comparison. Compare training epochs with `train_time_s`, since `epoch_time_s` includes validation, whose size differs by fold.
-- **Deterministic training on CUDA is untested** (see *Setup on the GPU computer*).
+- **Deterministic training on CUDA works** (2026-12-26/28): the pilot ran with `deterministic=True`, and the 100-epoch gcn-transformer run reproduced the earlier pilot exactly (best epoch 20, 87.07%). Results are reproducible on the same GPU model, not across GPU models.
 - **Shortcut edges are a design choice to be tested,** not derived from data; the wrist–shoulder edge's original robustness reason does not apply to this dataset (see *The graph's shortcut edges*).
 
 ## Setup on the GPU computer (Windows, RTX 50-series)
@@ -513,6 +514,15 @@ Set up 2026-12-15. All training runs on the GPU computer: the extraction compute
 
 1. **On the extraction computer**, copy the four training files from `C:\Users\isabe\signapp\split_dataset\` (about 160 MB, not in git): `train.npz`, `val.npz`, `test.npz`, `split_config.json`. Nothing else in that folder is needed (`splits.csv` is only a record of the split).
 2. **Check the driver:** `nvidia-smi` must show driver version 580 or newer; otherwise update it from NVIDIA.
+   
+   **2b. Turn off the driver's system-memory fallback** (found 2026-12-28). By default, when a CUDA program needs more memory than the card has, the Windows driver lends it system RAM instead of failing. The run keeps going, but far slower: the step 3b memory test took 2,557 s for one epoch instead of about 20 s. With the fallback off, PyTorch stops within seconds with `torch.OutOfMemoryError`. Runs that fit are unaffected, and so are the display and games.
+   - Find the Python executables that use the GPU:
+     ```powershell
+     uv run python -c "import sys; print('venv:', sys.executable); print('base:', sys._base_executable)"
+     ```
+     The `.venv` `python.exe` is only a launcher; it starts the base Python as a separate process, which is the one on the GPU. To see which process holds GPU memory, start a short run (e.g. `uv run python main.py --spatial gcn --temporal bilstm --seed 0 --fold 0 --experiment pilot-proc --depth N1-Ls1-Lt1 --epochs 3 --no-test --wandb-mode disabled`) and run `nvidia-smi` in a second window while it trains.
+   - NVIDIA Control Panel → Manage 3D Settings → **Program Settings** → add both executables → **CUDA – Sysmem Fallback Policy** = **Prefer No Sysmem Fallback**. Use Program Settings, not Global Settings, if other people use the computer. The default can be restored at any time.
+   - Check: the step 3b command (N4-Ls2-Lt2) must now fail with an out-of-memory error on the RTX 5090 instead of running.
 3. **Install Git and uv**, then reopen PowerShell:
    ```powershell
    winget install Git.Git astral-sh.uv
@@ -558,13 +568,14 @@ Set up 2026-12-15. All training runs on the GPU computer: the extraction compute
 ### Notes
 
 - **CPU and GPU runs differ slightly:** the same seed gives slightly different numbers on CPU and GPU, because their floating-point arithmetic differs. Compare arms only within one device.
-- **Untested on CUDA:** `deterministic=True`. If a run stops with an error about a missing deterministic implementation, that is a decision to make, not a bug.
+- **Deterministic mode works on CUDA** (pilot, 2026-12-26). If a future run stops with an error about a missing deterministic implementation, that is a decision to make, not a bug.
+- **The GPUs:** cuda:0 is normally the RTX 5090 (32.6 GB), cuda:1 the RTX A6000 (49.1 GB). Check with `uv run python -c "import torch; print(torch.cuda.get_device_name(0))"`. Times and memory differ between the two cards; compare cost only on one card.
 
 ## Pilot run (before the depth tuning)
 
 The pilot comes first on the GPU computer, after setup steps 1–9. It checks that training works on CUDA, measures how long an epoch takes for each arm, and sets the epoch budget. Those decide the depth candidates and the number of seeds. Pilot runs go under their own `--experiment` names, so they never mix with real runs.
 
-**Done so far (2026-12-26): steps 1–3, all four arms**, under the old setup (100 epochs, early stopping with patience 10), fold 0, seed 0, depth N2-Ls1-Lt1, `--no-test`. Step 1 ran on the GPU with deterministic mode and a first-epoch training loss of 2.28 (expected about 2.30). The gcn-transformer run led to *Decision: fixed training budget*.
+**All steps done except step 5** (2026-12-28): steps 3b and 4 results are under each step below. Steps 1–3 ran **on 2026-12-26, all four arms**, under the old setup (100 epochs, early stopping with patience 10), fold 0, seed 0, depth N2-Ls1-Lt1, `--no-test`. Step 1 ran on the GPU with deterministic mode and a first-epoch training loss of 2.28 (expected about 2.30). The gcn-transformer run led to *Decision: fixed training budget*.
 
 | Arm | Epochs run | Best epoch | Time per epoch | Peak GPU memory | Best val acc |
 |---|---|---|---|---|---|
@@ -617,11 +628,36 @@ uv run python main.py --spatial gat --temporal transformer --seed 0 --fold 0 --e
 ```
 Read `peak_gpu_memory_mb` in its `summary.json`. If it runs out of memory, or leaves little headroom, try the next smaller depth the same way; the largest one that fits caps the candidate grid. A candidate must fit for every arm, or the arms would be tuned over different grids.
 
+**Result (2026-12-28):** cuda:0 is an RTX 5090 (32,607 MiB), cuda:1 an RTX A6000 (49,140 MiB). N4-Ls2-Lt2 on gat-transformer peaked at **42.4 GB** and took **2,557 s for one epoch** (against 5.2 s at N2-Ls1-Lt1). It ran on the 5090, which has less memory than that: the driver's system-memory fallback lent it system RAM, so it ran about 100× slower instead of failing. Hence setup step 2b.
+
+Memory grows roughly with the number of layers: 10.7 GB at N2-Ls1-Lt1 (2 GAT layers, 2 Transformer layers), 42.4 GB at N4-Ls2-Lt2 (8 and 8), so about 5.3 GB per GAT + Transformer layer pair. Estimates for gat-transformer (only the two marked rows are measured):
+
+| Depth | N × `L_spatial` | Peak memory | Fits on the 5090 (32.6 GB)? |
+|---|---|---|---|
+| N1-Ls1-Lt1 | 1 | ~5 GB | yes |
+| N2-Ls1-Lt1 | 2 | 10.7 GB (measured) | yes |
+| N3-Ls1-Lt1 | 3 | ~16 GB | yes |
+| N2-Ls2-Lt2, N4-Ls1-Lt1 | 4 | ~21 GB | yes |
+| N5-Ls1-Lt1 | 5 | ~27 GB | tight |
+| N3-Ls2-Lt2 | 6 | ~32 GB | no |
+| N4-Ls2-Lt2 | 8 | 42.4 GB (measured) | no |
+
+**Decision: candidates are capped at N × `L_spatial` ≤ 4** so every candidate fits on either card with headroom (peak memory also depends on each fold's longest training clip) and both GPUs can take any run. Running the larger candidates on the A6000 alone was the alternative: 42.4 of 49.1 GB is tight, it is the slower card, and it halves throughput for those runs. With about 1,350 training clips and 10 classes, depths that large are unlikely to be needed. The estimate assumes spatial and temporal layers grow together; a candidate with more Transformer layers than GAT layers (`L_temporal` > `L_spatial`) should be checked the same way. To confirm the estimate, run N2-Ls2-Lt2 the same way after step 2b (expected about 21 GB and 20 s).
+
 **Step 4: choose the epoch budget** (fixed budget, no early stopping). Train two arms at two budgets: gcn-transformer, and gat-bilstm, the slowest to converge in the pilot. Each budget gets its own experiment name, because the run folder does not encode the budget and a second run would overwrite the first:
 ```powershell
 foreach ($e in 50, 100) { foreach ($a in @("gcn transformer", "gat bilstm")) { $s, $t = $a.Split(" "); uv run python main.py --spatial $s --temporal $t --seed 0 --fold 0 --experiment "pilot-e$e" --depth N2-Ls1-Lt1 --epochs $e --no-test } }
 ```
 Four runs, about 25 minutes. Compare `best_val_acc` and `best_epoch`, and the validation curves in wandb. If 100 epochs is not clearly better than 50 for either arm, take the shorter budget, since every run pays for it. Then set `Config.epochs` in `config.py` and commit before the depth tuning.
+
+**Result (2026-12-28):**
+
+| Arm | 50 epochs: best epoch, val acc | 100 epochs: best epoch, val acc |
+|---|---|---|
+| gcn-transformer | 22, 87.98% | 20, 87.07% |
+| gat-bilstm | 47, 90.48% | 61, 91.38% |
+
+Neither difference is meaningful (validation has 441 clips, so one point is about 4–5 clips, and this is one seed on one fold). What decided it is the best epoch: at 50 epochs gat-bilstm peaked 3 epochs before the end, so it had not finished; at 100 it peaked at 61 and then went 39 epochs without improving. gcn-transformer peaks around epoch 20 either way. Deeper tuning candidates are likely to converge more slowly still. **`Config.epochs` = 100.** Side result: the 100-epoch gcn-transformer run reproduced the old pilot exactly (best epoch 20, 87.07%), since both runs follow the same schedule up to the old stop, which confirms that deterministic training on CUDA is reproducible.
 
 **Step 5: size the experiment.** With *t* the average run time per arm in hours, *C* depth candidates, *S* seeds and *G* GPUs:
 
@@ -640,11 +676,11 @@ Then **write the depth candidates and the number of seeds into this file** (*Dep
 
 ## 3. Next steps, in order
 
-Done: first pilot (2026-12-26), fixed training budget (2026-12-26), full extraction (2026-12-17), `data.py`, training and evaluation, per-clip predictions, signer-group cross-validation, dataset statistics, `--device`, the cost benchmark, full FP32, edge-set ablation wiring, depth-tuning wiring, trust-channel ablation wiring.
+Done: pilot and epoch budget of 100 (2026-12-28), fixed training budget (2026-12-26), full extraction (2026-12-17), `data.py`, training and evaluation, per-clip predictions, signer-group cross-validation, dataset statistics, `--device`, the cost benchmark, full FP32, edge-set ablation wiring, depth-tuning wiring, trust-channel ablation wiring.
 
 1. **Set up the GPU computer** (steps 1–9 of *Setup on the GPU computer*), including copying the four files from `split_dataset`.
-2. **Pilot run:** see *Pilot run (before the depth tuning)*. Steps 1–3 are done (all four arms). Remaining: the memory check for the largest candidate (step 3b) and the epoch budget (step 4), then set `Config.epochs`.
-3. **Decide the depth candidates and the number of seeds** from the pilot's timings (step 5 of the pilot section), and write them into this file before any tuning run. Optionally, first add and run the overfit-one-batch check (not built yet).
+2. **Pilot run:** done (2026-12-26/28). `Config.epochs` = 100; candidates capped at N × `L_spatial` ≤ 4. Remaining on the GPU computer: turn off the sysmem fallback (setup step 2b) and confirm it with the step 3b command.
+3. **Decide the depth candidates (within the cap) and the number of seeds** from the pilot's timings (step 5 of the pilot section), and write them into this file before any tuning run. Optionally, first add and run the overfit-one-batch check (not built yet).
 4. **Depth tuning:** run the candidates from step 3 (the rule is already fixed), then `tuning.py`, and commit `tuning/`.
 5. **Cost benchmark** (step 12), at the chosen depths, with nothing else running, then commit `benchmarks/`.
 6. **Main grid:** {GCN, GAT} × {Transformer, BiLSTM} × 5 folds × S seeds, with `--experiment main-grid`, each arm at its chosen depth (automatic). Two GPUs can share it (`--device cuda:0` / `cuda:1`).
